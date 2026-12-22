@@ -1,0 +1,91 @@
+{
+ "round": "n1",
+ "model": "A",
+ "best": "n1-plain",
+ "first_attempts_secs": 902.0,
+ "resumed_secs": 901.7,
+ "judges_secs": 99.3,
+ "control": {
+  "checks": {
+   "applies": true,
+   "own_tests": true,
+   "builds": true,
+   "others_keep_working": false,
+   "slow_client_is_told": false,
+   "slow_client_can_return": false,
+   "busy_client_is_kept": true
+  },
+  "passed": false,
+  "score": 4,
+  "lines": 0
+ },
+ "attempts": {
+  "n1-small": {
+   "secs": 745.5,
+   "status": "idle",
+   "passed": false,
+   "score": 2,
+   "lines": 524,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": false,
+    "others_keep_working": false,
+    "slow_client_is_told": false,
+    "slow_client_can_return": false,
+    "busy_client_is_kept": false
+   },
+   "resumed": true
+  },
+  "n1-test": {
+   "secs": 901.5,
+   "status": "out of time",
+   "passed": false,
+   "score": 2,
+   "lines": 262,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": false,
+    "others_keep_working": false,
+    "slow_client_is_told": false,
+    "slow_client_can_return": false,
+    "busy_client_is_kept": false
+   },
+   "resumed": true
+  },
+  "n1-review": {
+   "secs": 901.7,
+   "status": "out of time",
+   "passed": false,
+   "score": 4,
+   "lines": 450,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": false,
+    "slow_client_is_told": true,
+    "slow_client_can_return": false,
+    "busy_client_is_kept": false
+   },
+   "resumed": true
+  },
+  "n1-plain": {
+   "secs": 867.1,
+   "status": "idle",
+   "passed": true,
+   "score": 7,
+   "lines": 369,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": true,
+    "slow_client_is_told": true,
+    "slow_client_can_return": true,
+    "busy_client_is_kept": true
+   }
+  }
+ }
+}

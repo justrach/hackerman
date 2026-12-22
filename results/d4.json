@@ -1,0 +1,89 @@
+{
+ "round": "d4",
+ "model": "B",
+ "best": "d4-small",
+ "first_attempts_secs": 188.7,
+ "resumed_secs": 153.6,
+ "judges_secs": 104.9,
+ "control": {
+  "checks": {
+   "applies": true,
+   "own_tests": true,
+   "builds": true,
+   "others_keep_working": false,
+   "slow_client_is_told": false,
+   "slow_client_can_return": false,
+   "busy_client_is_kept": true
+  },
+  "passed": false,
+  "score": 4,
+  "lines": 0
+ },
+ "attempts": {
+  "d4-test": {
+   "secs": 153.6,
+   "status": "idle",
+   "passed": false,
+   "score": 4,
+   "lines": 90,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": false,
+    "slow_client_is_told": false,
+    "slow_client_can_return": false,
+    "busy_client_is_kept": true
+   },
+   "answered": true
+  },
+  "d4-plain": {
+   "secs": 183.9,
+   "status": "idle",
+   "passed": true,
+   "score": 7,
+   "lines": 140,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": true,
+    "slow_client_is_told": true,
+    "slow_client_can_return": true,
+    "busy_client_is_kept": true
+   }
+  },
+  "d4-small": {
+   "secs": 124.4,
+   "status": "idle",
+   "passed": true,
+   "score": 7,
+   "lines": 113,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": true,
+    "slow_client_is_told": true,
+    "slow_client_can_return": true,
+    "busy_client_is_kept": true
+   }
+  },
+  "d4-review": {
+   "secs": 154.6,
+   "status": "idle",
+   "passed": true,
+   "score": 7,
+   "lines": 163,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": true,
+    "slow_client_is_told": true,
+    "slow_client_can_return": true,
+    "busy_client_is_kept": true
+   }
+  }
+ }
+}

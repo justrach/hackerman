@@ -1,0 +1,425 @@
+diff --git a/crates/rpc/src/device_room.rs b/crates/rpc/src/device_room.rs
+index bd075e7..9dabdba 100644
+--- a/crates/rpc/src/device_room.rs
++++ b/crates/rpc/src/device_room.rs
+@@ -15,7 +15,7 @@
+ //! string-frame connection feeding the existing [`serve_connection`] seam, so every RPC
+ //! handler works through the relay untouched (the port of harness's `device-room-host.ts`).
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, VecDeque};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+ use std::time::{Duration, Instant};
+@@ -430,6 +430,21 @@ fn jitter() -> Duration {
+     Duration::from_millis(u64::from(nanos) % 2_000)
+ }
+ 
++/// Inbound queue depth for one virtual connection ([`serve_connection`]).
++const VIRTUAL_QUEUE_CAP: usize = 256;
++
++/// Frames a virtual connection may hold beyond [`VIRTUAL_QUEUE_CAP`] while its
++/// dispatch loop is behind. The host reader must never await one client: it
++/// used to, and one stuck remote client paused every other client's RPC,
++/// liveness echoes and nudge acknowledgements until that client caught up.
++/// A client this far behind is stuck, not busy — drop it so its waiting calls
++/// fail immediately and it can dial again, without stalling anyone else.
++const VIRTUAL_BACKLOG_CAP: usize = 1024;
++
++/// Relay error sent to a client the host drops for falling too far behind.
++/// Any [`RELAY_KIND`] frame closes the client link; this code says why.
++const CLIENT_STALLED: &str = "client_stalled";
++
+ /// One per-client virtual connection: `in_tx` feeds the ndjson dispatch loop
+ /// ([`serve_connection`]); its replies are pumped back as `{to: connId}` frames.
+ ///
+@@ -439,6 +454,131 @@ fn jitter() -> Duration {
+ /// the request tasks it spawned.
+ struct VirtualConn {
+     in_tx: mpsc::Sender<String>,
++    backlog: Arc<Mutex<ConnBacklog>>,
++    cancel: watch::Sender<bool>,
++}
++
++#[derive(Default)]
++struct ConnBacklog {
++    items: VecDeque<String>,
++    pumping: bool,
++    dead: bool,
++}
++
++#[derive(PartialEq, Eq)]
++enum ConnDelivery {
++    Queued,
++    /// The dispatch loop is gone.
++    Closed,
++    /// The client is [`VIRTUAL_BACKLOG_CAP`] frames behind.
++    Stuck,
++}
++
++impl VirtualConn {
++    fn new(in_tx: mpsc::Sender<String>) -> Self {
++        let (cancel, _) = watch::channel(false);
++        Self {
++            in_tx,
++            backlog: Arc::new(Mutex::new(ConnBacklog::default())),
++            cancel,
++        }
++    }
++
++    /// Hand `text` to this client's dispatch loop without ever waiting on it.
++    /// Order is kept: once anything is backlogged, later frames queue behind it.
++    fn deliver(&self, text: String) -> ConnDelivery {
++        let mut backlog = lock(&self.backlog);
++        if backlog.dead || self.cancel.borrow().eq(&true) {
++            return ConnDelivery::Closed;
++        }
++        let text = if backlog.items.is_empty() {
++            match self.in_tx.try_send(text) {
++                Ok(()) => return ConnDelivery::Queued,
++                Err(mpsc::error::TrySendError::Closed(_)) => return ConnDelivery::Closed,
++                Err(mpsc::error::TrySendError::Full(text)) => text,
++            }
++        } else if self.in_tx.is_closed() {
++            return ConnDelivery::Closed;
++        } else if backlog.items.len() >= VIRTUAL_BACKLOG_CAP {
++            return ConnDelivery::Stuck;
++        } else {
++            text
++        };
++        backlog.items.push_back(text);
++        if !backlog.pumping {
++            backlog.pumping = true;
++            let backlog = self.backlog.clone();
++            let tx = self.in_tx.clone();
++            let mut cancel = self.cancel.subscribe();
++            tokio::spawn(async move { pump_virtual(backlog, tx, &mut cancel).await });
++        }
++        ConnDelivery::Queued
++    }
++
++    fn kill(&self) {
++        {
++            let mut backlog = lock(&self.backlog);
++            backlog.items.clear();
++            backlog.dead = true;
++        }
++        let _ = self.cancel.send(true);
++    }
++}
++
++impl Drop for VirtualConn {
++    fn drop(&mut self) {
++        self.kill();
++    }
++}
++
++async fn pump_virtual(
++    backlog: Arc<Mutex<ConnBacklog>>,
++    tx: mpsc::Sender<String>,
++    cancel: &mut watch::Receiver<bool>,
++) {
++    loop {
++        if *cancel.borrow() || lock(&backlog).dead {
++            let mut backlog = lock(&backlog);
++            backlog.items.clear();
++            backlog.pumping = false;
++            return;
++        }
++        tokio::select! {
++            permit = tx.reserve() => {
++                let mut backlog = lock(&backlog);
++                if backlog.dead {
++                    backlog.pumping = false;
++                    return;
++                }
++                match permit {
++                    Ok(permit) => match backlog.items.pop_front() {
++                        Some(item) => {
++                            drop(backlog);
++                            permit.send(item);
++                        }
++                        None => {
++                            backlog.pumping = false;
++                            return;
++                        }
++                    },
++                    Err(_) => {
++                        backlog.items.clear();
++                        backlog.pumping = false;
++                        return;
++                    }
++                }
++            }
++            result = cancel.changed() => {
++                if result.is_err() || *cancel.borrow() {
++                    let mut backlog = lock(&backlog);
++                    backlog.items.clear();
++                    backlog.dead = true;
++                    backlog.pumping = false;
++                    return;
++                }
++            }
++        }
++    }
+ }
+ 
+ fn make_virtual_conn(
+@@ -446,7 +586,13 @@ fn make_virtual_conn(
+     conn_id: String,
+     host_out: mpsc::Sender<Vec<u8>>,
+ ) -> VirtualConn {
+-    let (in_tx, in_rx) = mpsc::channel::<String>(256);
++    let (in_tx, in_rx) = mpsc::channel::<String>(VIRTUAL_QUEUE_CAP);
++    let conn = VirtualConn::new(in_tx);
++    #[cfg(test)]
++    if let Some(steal) = lock(&STEAL_VIRTUAL_RX).as_ref().cloned() {
++        let _ = steal.send((conn_id, in_rx));
++        return conn;
++    }
+     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
+     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
+     tokio::spawn(async move {
+@@ -462,9 +608,32 @@ fn make_virtual_conn(
+             }
+         }
+     });
+-    VirtualConn { in_tx }
++    conn
++}
++
++/// Tell `conn_id` immediately that its link is dead, so waiting calls fail
++/// instead of hanging. Never awaits: a full uplink must not stall the host.
++fn notify_client_stalled(out_tx: &mpsc::Sender<Vec<u8>>, conn_id: &str) {
++    let header = DeviceFrameHeader::new("", RELAY_KIND).with_to(conn_id);
++    let payload = serde_json::json!({ "error": CLIENT_STALLED }).to_string();
++    let Ok(frame) = encode_device_frame(&header, payload.as_bytes()) else {
++        return;
++    };
++    if let Err(mpsc::error::TrySendError::Full(frame)) = out_tx.try_send(frame) {
++        let out_tx = out_tx.clone();
++        tokio::spawn(async move {
++            let _ = out_tx.send(frame).await;
++        });
++    }
+ }
+ 
++/// Test seam: when set, [`make_virtual_conn`] hands the dispatch receiver here
++/// instead of spawning [`serve_connection`], so a test can hold a client that
++/// never reads.
++#[cfg(test)]
++static STEAL_VIRTUAL_RX: Mutex<Option<mpsc::UnboundedSender<(String, mpsc::Receiver<String>)>>> =
++    Mutex::new(None);
++
+ /// One relay session: connect as host, serve RPC per client conn, until the socket drops.
+ async fn host_session(
+     url: &str,
+@@ -578,12 +747,23 @@ async fn handle_host_frame(
+     let Some(from) = header.from else {
+         return;
+     };
+-    let conn = conns
+-        .entry(from.clone())
+-        .or_insert_with(|| make_virtual_conn(service.clone(), from, out_tx.clone()));
+     let text = String::from_utf8_lossy(&payload).into_owned();
+-    if conn.in_tx.send(text).await.is_err() {
+-        tracing::warn!("device-room: virtual conn dispatch loop gone");
++    let delivery = {
++        let conn = conns
++            .entry(from.clone())
++            .or_insert_with(|| make_virtual_conn(service.clone(), from.clone(), out_tx.clone()));
++        conn.deliver(text)
++    };
++    if delivery != ConnDelivery::Queued {
++        tracing::warn!(
++            conn = %from,
++            stuck = matches!(delivery, ConnDelivery::Stuck),
++            "device-room: dropping lagging client"
++        );
++        // Drop first so the dispatch loop ends, then tell the client. The
++        // notify is a try-send: it must not wait on this client or any other.
++        conns.remove(&from);
++        notify_client_stalled(out_tx, &from);
+     }
+ }
+ 
+@@ -1151,6 +1331,179 @@ mod tests {
+         assert!(!received.is_empty());
+     }
+ 
++    /// One remote client that stops reading must not freeze the host. Past the
++    /// backlog cap it is disconnected — its waiting calls fail at once, and a
++    /// later frame is a fresh connection — while echoes, nudge acks and other
++    /// clients keep moving. A client still inside the cap is only busy and stays.
++    #[tokio::test]
++    async fn lagging_device_client_is_dropped_without_stalling_the_host() {
++        struct NopService;
++        #[async_trait::async_trait]
++        impl RpcService for NopService {
++            async fn handle(
++                &self,
++                _: &str,
++                _: serde_json::Value,
++            ) -> Result<crate::RpcReply, RpcError> {
++                Ok(crate::RpcReply::Value(serde_json::Value::Null))
++            }
++        }
++        struct ClearSteal;
++        impl Drop for ClearSteal {
++            fn drop(&mut self) {
++                *lock(&STEAL_VIRTUAL_RX) = None;
++            }
++        }
++        let _clear = ClearSteal;
++        let (steal_tx, mut steal_rx) = mpsc::unbounded_channel();
++        *lock(&STEAL_VIRTUAL_RX) = Some(steal_tx);
++
++        fn frame(conn: &str, kind: &str, body: &[u8]) -> Vec<u8> {
++            let mut header = DeviceFrameHeader::new(kind, kind);
++            header.from = Some(conn.to_string());
++            encode_device_frame(&header, body).unwrap()
++        }
++
++        let (out_tx, mut out_rx) = mpsc::channel(16);
++        let mut conns = HashMap::new();
++        let service: Arc<dyn RpcService> = Arc::new(NopService);
++        let on_nudge: NudgeHandler = Arc::new(|_| true);
++        let stuck = "stuck";
++        let other = "other";
++
++        tokio::time::timeout(Duration::from_secs(2), async {
++            for i in 0..VIRTUAL_QUEUE_CAP {
++                let bytes = frame(stuck, RPC_KIND, format!("s{i}").as_bytes());
++                handle_host_frame(&bytes, &mut conns, &service, &out_tx, &on_nudge).await;
++            }
++            // The queue is full. On the old host this next frame awaited the
++            // stuck client and never reached the echo, the nudge, or anyone else.
++            let bytes = frame(stuck, RPC_KIND, b"past-queue");
++            handle_host_frame(&bytes, &mut conns, &service, &out_tx, &on_nudge).await;
++            let echo = frame(other, ECHO_KIND, b"{}");
++            handle_host_frame(&echo, &mut conns, &service, &out_tx, &on_nudge).await;
++            let nudge = encode_device_frame(
++                &DeviceFrameHeader::new("chat-1", NUDGE_KIND),
++                br#"{"chatId":"chat-1","token":"t1"}"#,
++            )
++            .unwrap();
++            handle_host_frame(&nudge, &mut conns, &service, &out_tx, &on_nudge).await;
++            let other_rpc = frame(other, RPC_KIND, b"hello");
++            handle_host_frame(&other_rpc, &mut conns, &service, &out_tx, &on_nudge).await;
++
++            for i in 0..(VIRTUAL_BACKLOG_CAP - 1) {
++                let bytes = frame(stuck, RPC_KIND, format!("b{i}").as_bytes());
++                handle_host_frame(&bytes, &mut conns, &service, &out_tx, &on_nudge).await;
++            }
++            assert!(
++                conns.contains_key(stuck),
++                "a client still inside the backlog cap is busy, not stuck"
++            );
++
++            let bytes = frame(stuck, RPC_KIND, b"too-far");
++            handle_host_frame(&bytes, &mut conns, &service, &out_tx, &on_nudge).await;
++            assert!(
++                !conns.contains_key(stuck),
++                "a client past the backlog cap must be disconnected"
++            );
++            assert!(conns.contains_key(other), "other clients must stay up");
++
++            let bytes = frame(stuck, RPC_KIND, b"rejoined");
++            handle_host_frame(&bytes, &mut conns, &service, &out_tx, &on_nudge).await;
++            assert!(
++                conns.contains_key(stuck),
++                "a dropped client must be able to connect again"
++            );
++        })
++        .await
++        .expect("lagging client stalled the host");
++
++        let mut outbound = Vec::new();
++        while let Ok(bytes) = out_rx.try_recv() {
++            outbound.push(bytes);
++        }
++        assert!(
++            outbound.iter().any(|bytes| {
++                decode_device_frame(bytes).is_ok_and(|(header, _)| {
++                    header.k == ECHO_KIND && header.to.as_deref() == Some(other)
++                })
++            }),
++            "liveness echo must be answered while a client lags"
++        );
++        assert!(
++            outbound.iter().any(|bytes| {
++                decode_device_frame(bytes).is_ok_and(|(header, payload)| {
++                    header.k == "nudgeAck"
++                        && serde_json::from_slice::<serde_json::Value>(&payload)
++                            .is_ok_and(|ack| ack["chatId"] == "chat-1" && ack["token"] == "t1")
++                })
++            }),
++            "nudge acknowledgement must not wait on the lagging client"
++        );
++        assert!(
++            outbound.iter().any(|bytes| {
++                decode_device_frame(bytes).is_ok_and(|(header, payload)| {
++                    header.k == RELAY_KIND
++                        && header.to.as_deref() == Some(stuck)
++                        && relay_error_code(&payload).as_deref() == Some(CLIENT_STALLED)
++                })
++            }),
++            "the lagging client must be told immediately"
++        );
++        assert!(
++            outbound.iter().all(|bytes| {
++                decode_device_frame(bytes).is_ok_and(|(header, _)| {
++                    header.k != RELAY_KIND || header.to.as_deref() != Some(other)
++                })
++            }),
++            "a busy client must not be dropped"
++        );
++
++        let mut stolen = Vec::new();
++        while let Ok(pair) = steal_rx.try_recv() {
++            stolen.push(pair);
++        }
++        assert_eq!(stolen.len(), 3, "reconnect must open a fresh virtual conn");
++        assert_eq!(stolen[1].0, other);
++        assert_eq!(stolen[1].1.try_recv().ok(), Some("hello".to_string()));
++        assert_eq!(stolen[2].0, stuck);
++        assert_eq!(stolen[2].1.try_recv().ok(), Some("rejoined".to_string()));
++    }
++
++    /// The stall notice is a relay frame the client link already treats as
++    /// link-down, so a call waiting on that link fails instead of hanging.
++    #[tokio::test]
++    async fn stalled_notice_fails_pending_call() {
++        use futures::{SinkExt, StreamExt};
++        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
++
++        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
++        let (client_io, progress) = harness_sync::socket::ProgressIo::new(client_io);
++        let client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
++        let mut server_ws = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
++        let link = DeviceLink::from_socket(harness_sync::socket::Connection {
++            socket: client_ws,
++            progress,
++        });
++        let client = link.client();
++        let pending = client.call("Echo", serde_json::json!(1));
++        let _ = tokio::time::timeout(Duration::from_secs(1), server_ws.next()).await;
++        let payload = serde_json::json!({ "error": CLIENT_STALLED }).to_string();
++        let frame =
++            encode_device_frame(&DeviceFrameHeader::new("", RELAY_KIND), payload.as_bytes())
++                .unwrap();
++        server_ws
++            .send(WsMessage::Binary(frame.into()))
++            .await
++            .unwrap();
++        let err = tokio::time::timeout(Duration::from_secs(1), pending)
++            .await
++            .expect("stalled client hung on a waiting call")
++            .unwrap_err();
++        assert!(matches!(err, RpcError::Closed));
++        assert!(link.is_closed());
++    }
++
+     use super::*;
+ 
+     fn header(s: &str, k: &str) -> DeviceFrameHeader {

@@ -1,0 +1,38 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..7f1c474 100644
+--- a/booking.py
++++ b/booking.py
+@@ -2,7 +2,7 @@
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    return observed > 0 and remaining > 0
+ 
+ 
+ def look(db) -> int:
+@@ -10,6 +10,11 @@ def look(db) -> int:
+ 
+ 
+ def book(db, buyer: str, observed: int) -> bool:
++    db.execute(
++        "CREATE TRIGGER IF NOT EXISTS event_remaining_nonnegative "
++        "BEFORE UPDATE ON event WHEN NEW.remaining < 0 "
++        "BEGIN SELECT RAISE(ABORT, 'remaining < 0'); END"
++    )
+     db.execute("BEGIN IMMEDIATE")
+     try:
+         remaining = look(db)
+diff --git a/schema.py b/schema.py
+index afabd14..e7f79b9 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,7 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL CHECK (remaining >= 0));
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """

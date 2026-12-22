@@ -1,0 +1,132 @@
+diff --git a/crates/rpc/src/device_room.rs b/crates/rpc/src/device_room.rs
+index bd075e7..3e6534e 100644
+--- a/crates/rpc/src/device_room.rs
++++ b/crates/rpc/src/device_room.rs
+@@ -580,10 +580,28 @@ async fn handle_host_frame(
+     };
+     let conn = conns
+         .entry(from.clone())
+-        .or_insert_with(|| make_virtual_conn(service.clone(), from, out_tx.clone()));
++        .or_insert_with(|| make_virtual_conn(service.clone(), from.clone(), out_tx.clone()));
+     let text = String::from_utf8_lossy(&payload).into_owned();
+-    if conn.in_tx.send(text).await.is_err() {
+-        tracing::warn!("device-room: virtual conn dispatch loop gone");
++    match conn.in_tx.try_send(text) {
++        Ok(()) => {}
++        // Never wait on one client here: this loop also serves every other client's RPC,
++        // echoes and nudges. Drop only this client and tell it, so its calls fail and it
++        // can dial again.
++        Err(mpsc::error::TrySendError::Full(_)) => {
++            tracing::warn!(conn = %from, "device-room: client too far behind — dropping it");
++            conns.remove(&from);
++            let header = DeviceFrameHeader::new(RELAY_KIND, RELAY_KIND).with_to(from);
++            let payload = serde_json::json!({ "error": CLIENT_CLOSED }).to_string();
++            if let Ok(frame) = encode_device_frame(&header, payload.as_bytes()) {
++                let out = out_tx.clone();
++                tokio::spawn(async move {
++                    let _ = out.send(frame).await;
++                });
++            }
++        }
++        Err(mpsc::error::TrySendError::Closed(_)) => {
++            tracing::warn!("device-room: virtual conn dispatch loop gone");
++        }
+     }
+ }
+ 
+@@ -1151,6 +1169,95 @@ mod tests {
+         assert!(!received.is_empty());
+     }
+ 
++    use crate::RpcReply;
++
++    struct PendingService;
++
++    #[async_trait]
++    impl RpcService for PendingService {
++        async fn handle(
++            &self,
++            _method: &str,
++            _params: serde_json::Value,
++        ) -> Result<RpcReply, RpcError> {
++            std::future::pending().await
++        }
++    }
++
++    fn inbound_frame(from: &str, kind: &str, payload: &[u8]) -> Vec<u8> {
++        let mut header = DeviceFrameHeader::new(kind, kind);
++        header.from = Some(from.to_string());
++        encode_device_frame(&header, payload).unwrap()
++    }
++
++    async fn feed(
++        frame: &[u8],
++        conns: &mut HashMap<String, VirtualConn>,
++        service: &Arc<dyn RpcService>,
++        out_tx: &mpsc::Sender<Vec<u8>>,
++        on_nudge: &NudgeHandler,
++    ) {
++        tokio::time::timeout(
++            Duration::from_secs(1),
++            handle_host_frame(frame, conns, service, out_tx, on_nudge),
++        )
++        .await
++        .expect("one client's full queue stalled the host dispatch loop");
++    }
++
++    #[tokio::test]
++    async fn slow_client_is_dropped_without_stalling_others() {
++        let service: Arc<dyn RpcService> = Arc::new(PendingService);
++        let on_nudge: NudgeHandler = Arc::new(|_| true);
++        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
++        let mut conns = HashMap::new();
++        // The slow client's queue is full and nothing drains it.
++        let (slow_tx, _slow_rx) = mpsc::channel::<String>(1);
++        slow_tx.try_send("backlog".to_string()).unwrap();
++        conns.insert("slow".to_string(), VirtualConn { in_tx: slow_tx });
++
++        let call = inbound_frame("slow", RPC_KIND, br#"{"id":1,"method":"x"}"#);
++        feed(&call, &mut conns, &service, &out_tx, &on_nudge).await;
++        assert!(
++            !conns.contains_key("slow"),
++            "overflowing client was not dropped"
++        );
++
++        let echo = inbound_frame("other", ECHO_KIND, b"ping-1");
++        feed(&echo, &mut conns, &service, &out_tx, &on_nudge).await;
++
++        let mut seen = Vec::new();
++        for _ in 0..2 {
++            let bytes = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
++                .await
++                .expect("no outbound frame")
++                .expect("outbound channel closed");
++            seen.push(decode_device_frame(&bytes).unwrap());
++        }
++        let (relay, payload) = seen
++            .iter()
++            .find(|(h, _)| h.k == RELAY_KIND)
++            .expect("dropped client got no relay frame");
++        assert_eq!(relay.to.as_deref(), Some("slow"));
++        assert_eq!(relay_error_code(payload).as_deref(), Some(CLIENT_CLOSED));
++        assert!(seen.iter().any(|(h, p)| h.k == ECHO_KIND
++            && h.to.as_deref() == Some("other")
++            && p.as_slice() == &b"ping-1"[..]));
++
++        // A busy client with queue room is not dropped, and the dropped one can dial again.
++        let fast = inbound_frame("fast", RPC_KIND, br#"{"id":2,"method":"x"}"#);
++        feed(&fast, &mut conns, &service, &out_tx, &on_nudge).await;
++        assert!(
++            conns.contains_key("fast"),
++            "a client with queue room was dropped"
++        );
++        feed(&call, &mut conns, &service, &out_tx, &on_nudge).await;
++        assert!(
++            conns.contains_key("slow"),
++            "dropped client could not reconnect"
++        );
++    }
++
+     use super::*;
+ 
+     fn header(s: &str, k: &str) -> DeviceFrameHeader {

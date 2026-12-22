@@ -1,0 +1,75 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..c32aae1 100644
+--- a/booking.py
++++ b/booking.py
+@@ -2,16 +2,53 @@
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    return observed > 0 and remaining > 0
+ 
+ 
+ def look(db) -> int:
+     return db.execute("SELECT remaining FROM event WHERE id = 1").fetchone()[0]
+ 
+ 
++def _has_remaining_guard(db) -> bool:
++    row = db.execute(
++        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'event'"
++    ).fetchone()
++    if row is None or not row[0]:
++        return False
++    return "check(remaining>=0)" in "".join(row[0].split()).lower()
++
++
++def ensure_remaining_guard(db) -> None:
++    """Add CHECK (remaining >= 0) without dropping existing rows."""
++    if _has_remaining_guard(db):
++        return
++    own = not db.in_transaction
++    if own:
++        db.execute("BEGIN IMMEDIATE")
++    try:
++        db.execute(
++            "CREATE TABLE event_guarded ("
++            "id INTEGER PRIMARY KEY, "
++            "remaining INTEGER NOT NULL CHECK (remaining >= 0))"
++        )
++        db.execute(
++            "INSERT INTO event_guarded (id, remaining) "
++            "SELECT id, remaining FROM event"
++        )
++        db.execute("DROP TABLE event")
++        db.execute("ALTER TABLE event_guarded RENAME TO event")
++        if own:
++            db.execute("COMMIT")
++    except BaseException:
++        if own:
++            db.execute("ROLLBACK")
++        raise
++
++
+ def book(db, buyer: str, observed: int) -> bool:
+     db.execute("BEGIN IMMEDIATE")
+     try:
++        ensure_remaining_guard(db)
+         remaining = look(db)
+         ok = can_book(observed, remaining)
+         if ok:
+diff --git a/schema.py b/schema.py
+index afabd14..a7fb1aa 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,10 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (
++    id INTEGER PRIMARY KEY,
++    remaining INTEGER NOT NULL CHECK (remaining >= 0)
++);
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """

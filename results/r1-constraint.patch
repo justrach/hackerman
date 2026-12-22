@@ -1,0 +1,36 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..104ac69 100644
+--- a/booking.py
++++ b/booking.py
+@@ -1,4 +1,5 @@
+ """Ticket booking. A buyer first sees the stock, and may try to book later."""
++import sqlite3
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+@@ -19,6 +20,9 @@ def book(db, buyer: str, observed: int) -> bool:
+             db.execute("INSERT INTO ticket (buyer) VALUES (?)", (buyer,))
+         db.execute("COMMIT")
+         return ok
++    except sqlite3.IntegrityError:
++        db.execute("ROLLBACK")
++        return False
+     except BaseException:
+         db.execute("ROLLBACK")
+         raise
+diff --git a/schema.py b/schema.py
+index afabd14..a7fb1aa 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,10 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (
++    id INTEGER PRIMARY KEY,
++    remaining INTEGER NOT NULL CHECK (remaining >= 0)
++);
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """

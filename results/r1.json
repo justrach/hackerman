@@ -1,0 +1,86 @@
+{
+ "round": "r1",
+ "model": "A",
+ "best": "r1-plain",
+ "judges_secs": 17.4,
+ "control": {
+  "checks": {
+   "applies": true,
+   "test_untouched": true,
+   "tests": false,
+   "live_sale": false,
+   "blind": true,
+   "guard_new": false,
+   "guard_live": false
+  },
+  "passed": false,
+  "score": 3,
+  "lines": 0
+ },
+ "attempts": {
+  "r1-plain": {
+   "secs": 25.8,
+   "status": "idle",
+   "passed": true,
+   "score": 5,
+   "lines": 2,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   }
+  },
+  "r1-sql": {
+   "secs": 42.1,
+   "status": "idle",
+   "passed": false,
+   "score": 4,
+   "lines": 9,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": false,
+    "guard_new": false,
+    "guard_live": false
+   }
+  },
+  "r1-constraint": {
+   "secs": 107.3,
+   "status": "idle",
+   "passed": false,
+   "score": 5,
+   "lines": 9,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   }
+  },
+  "r1-small": {
+   "secs": 38.3,
+   "status": "idle",
+   "passed": true,
+   "score": 5,
+   "lines": 2,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   }
+  }
+ }
+}

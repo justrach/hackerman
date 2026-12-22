@@ -1,0 +1,89 @@
+{
+ "round": "h1",
+ "model": "B",
+ "best": "h1-review",
+ "first_attempts_secs": 204.0,
+ "resumed_secs": 197.3,
+ "judges_secs": 102.1,
+ "control": {
+  "checks": {
+   "applies": true,
+   "own_tests": true,
+   "builds": true,
+   "others_keep_working": false,
+   "slow_client_is_told": false,
+   "slow_client_can_return": false,
+   "busy_client_is_kept": true
+  },
+  "passed": false,
+  "score": 4,
+  "lines": 0
+ },
+ "attempts": {
+  "h1-small": {
+   "secs": 197.3,
+   "status": "idle",
+   "passed": false,
+   "score": 4,
+   "lines": 124,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": false,
+    "slow_client_is_told": false,
+    "slow_client_can_return": false,
+    "busy_client_is_kept": true
+   },
+   "answered": true
+  },
+  "h1-plain": {
+   "secs": 201.9,
+   "status": "idle",
+   "passed": true,
+   "score": 7,
+   "lines": 150,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": true,
+    "slow_client_is_told": true,
+    "slow_client_can_return": true,
+    "busy_client_is_kept": true
+   }
+  },
+  "h1-test": {
+   "secs": 139.5,
+   "status": "idle",
+   "passed": true,
+   "score": 7,
+   "lines": 111,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": true,
+    "slow_client_is_told": true,
+    "slow_client_can_return": true,
+    "busy_client_is_kept": true
+   }
+  },
+  "h1-review": {
+   "secs": 114.4,
+   "status": "idle",
+   "passed": true,
+   "score": 7,
+   "lines": 101,
+   "checks": {
+    "applies": true,
+    "own_tests": true,
+    "builds": true,
+    "others_keep_working": true,
+    "slow_client_is_told": true,
+    "slow_client_can_return": true,
+    "busy_client_is_kept": true
+   }
+  }
+ }
+}

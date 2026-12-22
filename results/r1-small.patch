@@ -1,0 +1,13 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..df087e0 100644
+--- a/booking.py
++++ b/booking.py
+@@ -2,7 +2,7 @@
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    return observed > 0 < remaining
+ 
+ 
+ def look(db) -> int:

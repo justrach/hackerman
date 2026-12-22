@@ -1,0 +1,170 @@
+diff --git a/crates/rpc/src/device_room.rs b/crates/rpc/src/device_room.rs
+index bd075e7..98c83df 100644
+--- a/crates/rpc/src/device_room.rs
++++ b/crates/rpc/src/device_room.rs
+@@ -430,6 +430,10 @@ fn jitter() -> Duration {
+     Duration::from_millis(u64::from(nanos) % 2_000)
+ }
+ 
++/// A client whose reply cannot enter the shared relay queue for this long is stuck, not
++/// busy: it is told to disconnect so its backlog cannot hold the queue for every client.
++const CLIENT_STUCK_AFTER: Duration = Duration::from_secs(10);
++
+ /// One per-client virtual connection: `in_tx` feeds the ndjson dispatch loop
+ /// ([`serve_connection`]); its replies are pumped back as `{to: connId}` frames.
+ ///
+@@ -454,8 +458,25 @@ fn make_virtual_conn(
+             let header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND).with_to(conn_id.clone());
+             match encode_device_frame(&header, text.as_bytes()) {
+                 Ok(frame) => {
+-                    if host_out.send(frame).await.is_err() {
+-                        break; // relay socket gone
++                    let sent = tokio::time::timeout(CLIENT_STUCK_AFTER, host_out.send(frame)).await;
++                    match sent {
++                        Ok(Ok(())) => {}
++                        Ok(Err(_)) => break, // relay socket gone
++                        Err(_) => {
++                            // Stuck: this client's reply never got into the shared queue.
++                            // Tell it to disconnect (its link fails calls and redials) and
++                            // stop; the DO's client_closed then drops this conn.
++                            tracing::warn!(conn = %conn_id, "device-room: client stuck; disconnecting it");
++                            let payload = serde_json::json!({ "error": CLIENT_GONE }).to_string();
++                            let notice = DeviceFrameHeader::new(RELAY_KIND, RELAY_KIND)
++                                .with_to(conn_id.clone());
++                            if let Ok(frame) = encode_device_frame(&notice, payload.as_bytes()) {
++                                tokio::spawn(async move {
++                                    let _ = host_out.send(frame).await;
++                                });
++                            }
++                            break;
++                        }
+                     }
+                 }
+                 Err(err) => tracing::error!(error = %err, "device-room: frame encode failed"),
+@@ -501,6 +522,15 @@ async fn host_session(
+     Ok(())
+ }
+ 
++/// Queue a frame for the relay without making the dispatch loop wait for queue space:
++/// one client's backlog must not hold up echoes, acks, and RPC for every other client.
++fn send_without_waiting(out_tx: &mpsc::Sender<Vec<u8>>, frame: Vec<u8>) {
++    let out_tx = out_tx.clone();
++    tokio::spawn(async move {
++        let _ = out_tx.send(frame).await;
++    });
++}
++
+ fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
+     match frame {
+         WsMessage::Binary(bytes) => Some(bytes),
+@@ -539,9 +569,7 @@ async fn handle_host_frame(
+         if let Some(from) = header.from {
+             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
+             match encode_device_frame(&reply, &payload) {
+-                Ok(frame) => {
+-                    let _ = out_tx.send(frame).await;
+-                }
++                Ok(frame) => send_without_waiting(out_tx, frame),
+                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
+             }
+         }
+@@ -564,7 +592,7 @@ async fn handle_host_frame(
+                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
+                         &payload,
+                     ) {
+-                        let _ = out_tx.send(frame).await;
++                        send_without_waiting(out_tx, frame);
+                     }
+                 }
+             }
+@@ -1151,6 +1179,90 @@ mod tests {
+         assert!(!received.is_empty());
+     }
+ 
++    use crate::RpcReply;
++
++    struct OkService;
++
++    #[async_trait]
++    impl RpcService for OkService {
++        async fn handle(
++            &self,
++            _method: &str,
++            _params: serde_json::Value,
++        ) -> Result<RpcReply, RpcError> {
++            Ok(RpcReply::Value(serde_json::json!(1)))
++        }
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn full_relay_queue_does_not_stall_host_dispatch() {
++        // One client's replies fill the shared relay queue; nothing drains it.
++        let (out_tx, _out_rx) = mpsc::channel::<Vec<u8>>(1);
++        out_tx.send(vec![0]).await.unwrap();
++        let service: Arc<dyn RpcService> = Arc::new(OkService);
++        let on_nudge: NudgeHandler = Arc::new(|_| false);
++        let mut conns = HashMap::new();
++        let echo = encode_device_frame(
++            &DeviceFrameHeader {
++                s: String::new(),
++                k: ECHO_KIND.into(),
++                to: None,
++                from: Some("client-b".into()),
++            },
++            &[],
++        )
++        .unwrap();
++        tokio::time::timeout(
++            Duration::from_secs(1),
++            handle_host_frame(&echo, &mut conns, &service, &out_tx, &on_nudge),
++        )
++        .await
++        .expect("a full relay queue stalled host dispatch for every client");
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn stuck_client_is_told_to_disconnect() {
++        let (host_out, mut out_rx) = mpsc::channel::<Vec<u8>>(1);
++        host_out.send(vec![0]).await.unwrap(); // the reply cannot leave
++        let _conn = make_virtual_conn(Arc::new(OkService), "stuck".into(), host_out.clone());
++        _conn
++            .in_tx
++            .send(r#"{"id":1,"method":"x","params":null}"#.into())
++            .await
++            .unwrap();
++        tokio::time::sleep(CLIENT_STUCK_AFTER + Duration::from_secs(1)).await;
++        let _stale = out_rx.recv().await;
++        let notice = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
++            .await
++            .expect("stuck client was never told to disconnect")
++            .unwrap();
++        let (header, payload) = decode_device_frame(&notice).unwrap();
++        assert_eq!(header.k, RELAY_KIND);
++        assert_eq!(header.to.as_deref(), Some("stuck"));
++        assert_eq!(relay_error_code(&payload).as_deref(), Some(CLIENT_GONE));
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn busy_client_keeps_its_reply() {
++        let (host_out, mut out_rx) = mpsc::channel::<Vec<u8>>(1);
++        host_out.send(vec![0]).await.unwrap();
++        let _conn = make_virtual_conn(Arc::new(OkService), "busy".into(), host_out.clone());
++        _conn
++            .in_tx
++            .send(r#"{"id":1,"method":"x","params":null}"#.into())
++            .await
++            .unwrap();
++        tokio::time::sleep(Duration::from_secs(1)).await;
++        let _stale = out_rx.recv().await;
++        let reply = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
++            .await
++            .expect("busy client's reply never arrived")
++            .unwrap();
++        let (header, _) = decode_device_frame(&reply).unwrap();
++        assert_eq!(header.k, RPC_KIND);
++        assert_eq!(header.to.as_deref(), Some("busy"));
++    }
++
+     use super::*;
+ 
+     fn header(s: &str, k: &str) -> DeviceFrameHeader {

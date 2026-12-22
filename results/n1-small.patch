@@ -1,0 +1,642 @@
+diff --git a/crates/rpc/src/device_room.rs b/crates/rpc/src/device_room.rs
+index bd075e7..3eba234 100644
+--- a/crates/rpc/src/device_room.rs
++++ b/crates/rpc/src/device_room.rs
+@@ -15,14 +15,14 @@
+ //! string-frame connection feeding the existing [`serve_connection`] seam, so every RPC
+ //! handler works through the relay untouched (the port of harness's `device-room-host.ts`).
+ 
+-use std::collections::HashMap;
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::collections::{HashMap, HashSet, VecDeque};
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+ use std::time::{Duration, Instant};
+ 
+ use async_trait::async_trait;
+ use serde::{Deserialize, Serialize};
+-use tokio::sync::{mpsc, watch};
++use tokio::sync::{Notify, mpsc, watch};
+ use tokio_tungstenite::tungstenite::Message as WsMessage;
+ 
+ use crate::{RpcClient, RpcError, RpcService, serve_connection};
+@@ -76,6 +76,11 @@ const SILENCE_LEASE: Duration = Duration::from_secs(25);
+ /// inbound RPC frames count as echoes (end-to-end proof either way).
+ const ECHO_KIND: &str = "echo";
+ const ECHO_DEADLINE: Duration = Duration::from_secs(20);
++/// Frames one client may have waiting on the shared host socket before it is
++/// stuck, not busy. Past this, waiting for it stalls every other client's
++/// RPC, liveness echo and nudge ack on the one relay connection. A busy
++/// client (a slow handler, a short burst) stays under the cap and is kept.
++const CLIENT_BEHIND_CAP: usize = 1024;
+ 
+ // Test seam: the consts above stay the production truth; integration tests
+ // compress the client-link clocks so the zombie-path regression runs in
+@@ -441,28 +446,169 @@ struct VirtualConn {
+     in_tx: mpsc::Sender<String>,
+ }
+ 
++/// Per-connection bookkeeping that must not live on [`VirtualConn`]: dropping
++/// the conn closes `in_tx`, and `alive` stops a reply pump that has already
++/// passed a disconnect check from enqueueing onto a replacement connection.
++struct ConnState {
++    conn: VirtualConn,
++    alive: Arc<AtomicBool>,
++    inbound_queued: Arc<AtomicUsize>,
++}
++
++/// Shared host uplink. One client's frames never sit in the socket channel
++/// ahead of another client's, and never ahead of an echo, nudge ack, or the
++/// disconnect notice that tells a stuck client its calls have failed.
++struct HostOut {
++    wake: Notify,
++    stuck: mpsc::UnboundedSender<String>,
++    inner: Mutex<HostOutInner>,
++}
++
++struct HostOutInner {
++    control: VecDeque<Vec<u8>>,
++    lanes: HashMap<String, VecDeque<Vec<u8>>>,
++    rr: VecDeque<String>,
++    closed: HashSet<String>,
++}
++
++impl HostOut {
++    fn new(stuck: mpsc::UnboundedSender<String>) -> Self {
++        Self {
++            wake: Notify::new(),
++            stuck,
++            inner: Mutex::new(HostOutInner {
++                control: VecDeque::new(),
++                lanes: HashMap::new(),
++                rr: VecDeque::new(),
++                closed: HashSet::new(),
++            }),
++        }
++    }
++
++    fn enqueue_control(&self, frame: Vec<u8>) {
++        lock(&self.inner).control.push_back(frame);
++        self.wake.notify_one();
++    }
++
++    /// Queue one reply for `conn_id`. `false` means the client is stuck and
++    /// has been (or is being) disconnected; the caller must stop pumping.
++    fn push_client(&self, conn_id: &str, frame: Vec<u8>) -> bool {
++        let over = {
++            let mut inner = lock(&self.inner);
++            if inner.closed.contains(conn_id) {
++                return false;
++            }
++            let lane = inner.lanes.entry(conn_id.to_string()).or_default();
++            if lane.len() >= CLIENT_BEHIND_CAP {
++                true
++            } else {
++                let idle = lane.is_empty();
++                lane.push_back(frame);
++                if idle {
++                    inner.rr.push_back(conn_id.to_string());
++                }
++                false
++            }
++        };
++        if over {
++            self.mark_stuck(conn_id);
++            return false;
++        }
++        self.wake.notify_one();
++        true
++    }
++
++    fn mark_stuck(&self, conn_id: &str) {
++        let mut inner = lock(&self.inner);
++        if !inner.closed.insert(conn_id.to_string()) {
++            return;
++        }
++        inner.lanes.remove(conn_id);
++        inner.rr.retain(|id| id != conn_id);
++        inner.control.push_back(client_behind_frame(conn_id));
++        drop(inner);
++        self.wake.notify_one();
++        let _ = self.stuck.send(conn_id.to_string());
++        tracing::warn!(conn = %conn_id, "device-room: client fell behind; disconnecting");
++    }
++
++    /// Allow `conn_id` to connect again. Called only after its pump has been
++    /// told to stop, so a late reply cannot land on the replacement.
++    fn forget(&self, conn_id: &str) {
++        let mut inner = lock(&self.inner);
++        inner.closed.remove(conn_id);
++        inner.lanes.remove(conn_id);
++        inner.rr.retain(|id| id != conn_id);
++    }
++
++    async fn run(self: Arc<Self>, out_tx: mpsc::Sender<Vec<u8>>) {
++        loop {
++            let frame = {
++                let mut inner = lock(&self.inner);
++                if let Some(frame) = inner.control.pop_front() {
++                    Some(frame)
++                } else {
++                    pop_lane(&mut inner)
++                }
++            };
++            match frame {
++                Some(frame) => {
++                    if out_tx.send(frame).await.is_err() {
++                        return;
++                    }
++                }
++                None => self.wake.notified().await,
++            }
++        }
++    }
++}
++
++fn pop_lane(inner: &mut HostOutInner) -> Option<Vec<u8>> {
++    let conn_id = inner.rr.pop_front()?;
++    let lane = inner.lanes.get_mut(&conn_id)?;
++    let frame = lane.pop_front()?;
++    if !lane.is_empty() {
++        inner.rr.push_back(conn_id);
++    }
++    Some(frame)
++}
++
++fn client_behind_frame(conn_id: &str) -> Vec<u8> {
++    let header = DeviceFrameHeader::new("", RELAY_KIND).with_to(conn_id);
++    let payload = serde_json::json!({ "error": "client_behind" }).to_string();
++    encode_device_frame(&header, payload.as_bytes()).unwrap_or_default()
++}
++
+ fn make_virtual_conn(
+     service: Arc<dyn RpcService>,
+     conn_id: String,
+-    host_out: mpsc::Sender<Vec<u8>>,
+-) -> VirtualConn {
++    mux: Arc<HostOut>,
++) -> (VirtualConn, Arc<AtomicBool>) {
+     let (in_tx, in_rx) = mpsc::channel::<String>(256);
+     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
++    let alive = Arc::new(AtomicBool::new(true));
+     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
++    let pump_alive = alive.clone();
+     tokio::spawn(async move {
+-        while let Some(text) = srv_out_rx.recv().await {
++        while pump_alive.load(Ordering::Relaxed) {
++            let Some(text) = srv_out_rx.recv().await else {
++                break;
++            };
++            if !pump_alive.load(Ordering::Relaxed) {
++                break;
++            }
+             let header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND).with_to(conn_id.clone());
+             match encode_device_frame(&header, text.as_bytes()) {
+                 Ok(frame) => {
+-                    if host_out.send(frame).await.is_err() {
+-                        break; // relay socket gone
++                    if !mux.push_client(&conn_id, frame) {
++                        break;
+                     }
+                 }
+                 Err(err) => tracing::error!(error = %err, "device-room: frame encode failed"),
+             }
+         }
+     });
+-    VirtualConn { in_tx }
++    (VirtualConn { in_tx }, alive)
+ }
+ 
+ /// One relay session: connect as host, serve RPC per client conn, until the socket drops.
+@@ -475,8 +621,24 @@ async fn host_session(
+         .await
+         .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
+     tracing::info!("device-room: host connected");
+-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
++    host_session_on(ws, service, on_nudge).await
++}
++
++async fn host_session_on<S>(
++    ws: harness_sync::socket::Connection<S>,
++    service: &Arc<dyn RpcService>,
++    on_nudge: &NudgeHandler,
++) -> Result<(), RpcError>
++where
++    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
++{
++    // Capacity 1: the scheduler, not a full buffer of one client's frames,
++    // decides what is written next. A disconnect or echo is never stuck
++    // behind a lagging client's backlog.
++    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(1);
+     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
++    let (stuck_tx, mut stuck_rx) = mpsc::unbounded_channel::<String>();
++    let mux = Arc::new(HostOut::new(stuck_tx));
+     let transport = harness_sync::socket::pump_with_timing(
+         ws,
+         out_rx,
+@@ -486,10 +648,21 @@ async fn host_session(
+         PING_INTERVAL,
+         SILENCE_LEASE,
+     );
+-    let mut conns: HashMap<String, VirtualConn> = HashMap::new();
++    let writer = mux.clone().run(out_tx);
++    let mut conns: HashMap<String, ConnState> = HashMap::new();
+     let dispatch = async {
+-        while let Some(bytes) = in_rx.recv().await {
+-            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
++        loop {
++            tokio::select! {
++                biased;
++                conn_id = stuck_rx.recv() => {
++                    let Some(conn_id) = conn_id else { break };
++                    release_conn(&mut conns, &mux, &conn_id);
++                }
++                bytes = in_rx.recv() => {
++                    let Some(bytes) = bytes else { break };
++                    handle_host_frame(&bytes, &mut conns, service, &mux, on_nudge);
++                }
++            }
+         }
+     };
+     // Poll the transport even when a virtual RPC connection is backpressured.
+@@ -497,10 +670,18 @@ async fn host_session(
+     tokio::select! {
+         _ = transport => {},
+         _ = dispatch => {},
++        _ = writer => {},
+     }
+     Ok(())
+ }
+ 
++fn release_conn(conns: &mut HashMap<String, ConnState>, mux: &HostOut, conn_id: &str) {
++    if let Some(state) = conns.remove(conn_id) {
++        state.alive.store(false, Ordering::Relaxed);
++    }
++    mux.forget(conn_id);
++}
++
+ fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
+     match frame {
+         WsMessage::Binary(bytes) => Some(bytes),
+@@ -508,11 +689,11 @@ fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
+     }
+ }
+ 
+-async fn handle_host_frame(
++fn handle_host_frame(
+     bytes: &[u8],
+-    conns: &mut HashMap<String, VirtualConn>,
++    conns: &mut HashMap<String, ConnState>,
+     service: &Arc<dyn RpcService>,
+-    out_tx: &mpsc::Sender<Vec<u8>>,
++    mux: &Arc<HostOut>,
+     on_nudge: &NudgeHandler,
+ ) {
+     let (header, payload) = match decode_device_frame(bytes) {
+@@ -528,20 +709,18 @@ async fn handle_host_frame(
+         let code = relay_error_code(&payload).unwrap_or_default();
+         if let Some(conn_id) = header.from.as_deref().or(header.to.as_deref()) {
+             tracing::debug!(conn = %conn_id, %code, "device-room: client conn torn down");
+-            conns.remove(conn_id);
++            release_conn(conns, mux, conn_id);
+         }
+         return;
+     }
+     if header.k == ECHO_KIND {
+         // App-level liveness: echo straight back to the sender — the
+         // client's proof the edge↔host leg is alive (auto-pongs only prove
+-        // its client↔edge leg).
++        // its client↔edge leg). Control frames skip every client's backlog.
+         if let Some(from) = header.from {
+             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
+             match encode_device_frame(&reply, &payload) {
+-                Ok(frame) => {
+-                    let _ = out_tx.send(frame).await;
+-                }
++                Ok(frame) => mux.enqueue_control(frame),
+                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
+             }
+         }
+@@ -564,7 +743,7 @@ async fn handle_host_frame(
+                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
+                         &payload,
+                     ) {
+-                        let _ = out_tx.send(frame).await;
++                        mux.enqueue_control(frame);
+                     }
+                 }
+             }
+@@ -578,12 +757,44 @@ async fn handle_host_frame(
+     let Some(from) = header.from else {
+         return;
+     };
+-    let conn = conns
+-        .entry(from.clone())
+-        .or_insert_with(|| make_virtual_conn(service.clone(), from, out_tx.clone()));
++    if !conns.contains_key(&from) {
++        let (conn, alive) = make_virtual_conn(service.clone(), from.clone(), mux.clone());
++        conns.insert(
++            from.clone(),
++            ConnState {
++                conn,
++                alive,
++                inbound_queued: Arc::new(AtomicUsize::new(0)),
++            },
++        );
++    }
+     let text = String::from_utf8_lossy(&payload).into_owned();
+-    if conn.in_tx.send(text).await.is_err() {
+-        tracing::warn!("device-room: virtual conn dispatch loop gone");
++    // Never await this client. A full inbound queue means it is behind the
++    // host, not that everyone else should wait.
++    let (tx, queued_counter) = {
++        let Some(state) = conns.get(&from) else {
++            return;
++        };
++        (state.conn.in_tx.clone(), state.inbound_queued.clone())
++    };
++    match tx.try_send(text) {
++        Ok(()) => {}
++        Err(mpsc::error::TrySendError::Closed(_)) => {
++            tracing::warn!("device-room: virtual conn dispatch loop gone");
++            release_conn(conns, mux, &from);
++        }
++        Err(mpsc::error::TrySendError::Full(text)) => {
++            let queued = queued_counter.fetch_add(1, Ordering::Relaxed);
++            if queued >= CLIENT_BEHIND_CAP {
++                mux.mark_stuck(&from);
++                release_conn(conns, mux, &from);
++                return;
++            }
++            tokio::spawn(async move {
++                let _ = tx.send(text).await;
++                queued_counter.fetch_sub(1, Ordering::Relaxed);
++            });
++        }
+     }
+ }
+ 
+@@ -1241,4 +1452,263 @@ mod tests {
+         let host = device_room_ws_url("http://localhost:26640", "d", "host", None, "t");
+         assert_eq!(host, "ws://localhost:26640/device/d/ws?role=host&token=t");
+     }
++
++    /// A client that stops consuming must not pin every other client's RPC,
++    /// echo, or nudge ack behind its backlog. It is disconnected, finds out
++    /// immediately, and can connect again. A client that is only busy is kept.
++    #[tokio::test]
++    async fn stalled_client_is_disconnected_without_stalling_the_host() {
++        use tokio_tungstenite::WebSocketStream;
++        use tokio_tungstenite::tungstenite::protocol::Role;
++
++        let (host_io, relay_io) = tokio::io::duplex(4096);
++        let service: Arc<dyn crate::RpcService> = Arc::new(BehindService);
++        let on_nudge: NudgeHandler = Arc::new(|_| true);
++        let host = tokio::spawn(async move {
++            let (host_io, progress) = harness_sync::socket::ProgressIo::new(host_io);
++            let socket = WebSocketStream::from_raw_socket(host_io, Role::Client, None).await;
++            let conn = harness_sync::socket::Connection { socket, progress };
++            let _ = host_session_on(conn, &service, &on_nudge).await;
++        });
++        let mut relay = WebSocketStream::from_raw_socket(relay_io, Role::Server, None).await;
++
++        send_frame(
++            &mut relay,
++            rpc_from("a", r#"{"id":1,"method":"Count","params":{"n":2000}}"#),
++        )
++        .await;
++        // Let the stuck client's replies fill its lane and block the uplink.
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        send_frame(
++            &mut relay,
++            rpc_from("a", r#"{"id":2,"method":"Echo","params":"waiting"}"#),
++        )
++        .await;
++        send_frame(
++            &mut relay,
++            rpc_from("b", r#"{"id":3,"method":"Echo","params":"other"}"#),
++        )
++        .await;
++        send_frame(&mut relay, echo_from("b")).await;
++        send_frame(
++            &mut relay,
++            encode_device_frame(
++                &DeviceFrameHeader::new("chat-1", NUDGE_KIND),
++                br#"{"chatId":"chat-1","token":"tok"}"#,
++            )
++            .unwrap(),
++        )
++        .await;
++        tokio::time::sleep(Duration::from_millis(50)).await;
++
++        let mut saw_other = false;
++        let mut saw_echo = false;
++        let mut saw_nudge = false;
++        let mut saw_behind = false;
++        let mut data_before_relief = 0usize;
++        let mut after_relief = 0usize;
++        for _ in 0..120 {
++            let (header, payload) = next_binary(&mut relay).await;
++            let relief = saw_behind && saw_echo && saw_nudge;
++            if header.k == RELAY_KIND {
++                assert_eq!(
++                    relay_error_code(&payload).as_deref(),
++                    Some("client_behind"),
++                    "stuck client must be told why its calls failed"
++                );
++                saw_behind = true;
++            } else if header.k == ECHO_KIND && header.to.as_deref() == Some("b") {
++                saw_echo = true;
++            } else if header.k == "nudgeAck" {
++                saw_nudge = true;
++            } else if header.k == RPC_KIND {
++                let text = String::from_utf8_lossy(&payload);
++                if text.contains("other") {
++                    saw_other = true;
++                } else if !relief {
++                    data_before_relief += 1;
++                } else {
++                    after_relief += 1;
++                }
++            }
++            if saw_behind && saw_echo && saw_nudge && saw_other {
++                break;
++            }
++            if relief && after_relief > 8 {
++                break;
++            }
++        }
++        assert!(saw_behind, "stuck client was not disconnected");
++        assert!(saw_echo, "liveness echo waited on the stuck client");
++        assert!(saw_nudge, "nudge ack waited on the stuck client");
++        assert!(
++            saw_other,
++            "another client's RPC waited on the stuck client ({after_relief} frames after relief)"
++        );
++        assert!(
++            data_before_relief < 80,
++            "relief frames were buried behind {data_before_relief} stuck-client frames"
++        );
++
++        // Same conn id can connect again; the waiting call already failed.
++        send_frame(
++            &mut relay,
++            rpc_from("a", r#"{"id":4,"method":"Echo","params":"again"}"#),
++        )
++        .await;
++        let again = tokio::time::timeout(Duration::from_secs(2), async {
++            loop {
++                let (header, payload) = next_binary(&mut relay).await;
++                if header.k == RPC_KIND && header.to.as_deref() == Some("a") {
++                    let text = String::from_utf8_lossy(&payload);
++                    if text.contains("again") {
++                        return;
++                    }
++                }
++            }
++        })
++        .await;
++        assert!(again.is_ok(), "disconnected client could not connect again");
++        host.abort();
++    }
++
++    /// A client with a slow handler, and one that is only a short burst behind,
++    /// still receives every reply. Neither is treated as stuck.
++    #[tokio::test]
++    async fn busy_client_is_not_disconnected() {
++        use tokio_tungstenite::WebSocketStream;
++        use tokio_tungstenite::tungstenite::protocol::Role;
++
++        let (host_io, relay_io) = tokio::io::duplex(64 * 1024);
++        let service: Arc<dyn crate::RpcService> = Arc::new(BehindService);
++        let on_nudge: NudgeHandler = Arc::new(|_| true);
++        let host = tokio::spawn(async move {
++            let (host_io, progress) = harness_sync::socket::ProgressIo::new(host_io);
++            let socket = WebSocketStream::from_raw_socket(host_io, Role::Client, None).await;
++            let conn = harness_sync::socket::Connection { socket, progress };
++            let _ = host_session_on(conn, &service, &on_nudge).await;
++        });
++        let relay = WebSocketStream::from_raw_socket(relay_io, Role::Server, None).await;
++        use futures::StreamExt;
++        let (mut sink, mut stream) = relay.split();
++
++        let reader = tokio::spawn(async move {
++            use futures::StreamExt;
++            let mut items = Vec::new();
++            let mut slow_ok = false;
++            let mut behind = false;
++            while let Some(message) = stream.next().await {
++                let Ok(WsMessage::Binary(bytes)) = message else {
++                    continue;
++                };
++                let Ok((header, payload)) = decode_device_frame(&bytes) else {
++                    continue;
++                };
++                if header.k == RELAY_KIND
++                    && relay_error_code(&payload).as_deref() == Some("client_behind")
++                {
++                    behind = true;
++                }
++                if header.k == RPC_KIND {
++                    let text = String::from_utf8_lossy(&payload);
++                    if text.contains("\"item\"") {
++                        items.push(text.clone().into_owned());
++                    }
++                    if text.contains("slow-ok") {
++                        slow_ok = true;
++                    }
++                }
++                if slow_ok && items.len() >= 100 {
++                    break;
++                }
++            }
++            (items.len(), slow_ok, behind)
++        });
++
++        send_frame(
++            &mut sink,
++            rpc_from("busy", r#"{"id":1,"method":"Count","params":{"n":100}}"#),
++        )
++        .await;
++        send_frame(
++            &mut sink,
++            rpc_from("busy", r#"{"id":2,"method":"Slow","params":null}"#),
++        )
++        .await;
++        let (n, slow_ok, behind) = tokio::time::timeout(Duration::from_secs(2), reader)
++            .await
++            .expect("busy client was dropped or stalled")
++            .unwrap();
++        assert_eq!(
++            n, 100,
++            "a client that is only behind must still receive every item"
++        );
++        assert!(slow_ok, "a busy handler must not be disconnected");
++        assert!(!behind, "busy client was disconnected");
++        host.abort();
++    }
++
++    fn rpc_from(conn: &str, payload: &str) -> Vec<u8> {
++        let mut header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND);
++        header.from = Some(conn.to_string());
++        encode_device_frame(&header, payload.as_bytes()).unwrap()
++    }
++
++    fn echo_from(conn: &str) -> Vec<u8> {
++        let mut header = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND);
++        header.from = Some(conn.to_string());
++        encode_device_frame(&header, b"{}").unwrap()
++    }
++
++    async fn send_frame<S>(socket: &mut S, frame: Vec<u8>)
++    where
++        S: futures::Sink<WsMessage, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
++    {
++        use futures::SinkExt;
++        socket.send(WsMessage::Binary(frame)).await.unwrap();
++    }
++
++    async fn next_binary<S>(socket: &mut S) -> (DeviceFrameHeader, Vec<u8>)
++    where
++        S: futures::Stream<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin,
++    {
++        use futures::StreamExt;
++        loop {
++            let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
++                .await
++                .expect("host did not answer")
++                .expect("relay closed")
++                .unwrap();
++            if let WsMessage::Binary(bytes) = message {
++                return decode_device_frame(&bytes).unwrap();
++            }
++        }
++    }
++
++    struct BehindService;
++
++    #[async_trait::async_trait]
++    impl crate::RpcService for BehindService {
++        async fn handle(
++            &self,
++            method: &str,
++            params: serde_json::Value,
++        ) -> Result<crate::RpcReply, RpcError> {
++            match method {
++                "Echo" => Ok(crate::RpcReply::Value(params)),
++                "Slow" => {
++                    tokio::time::sleep(Duration::from_millis(80)).await;
++                    Ok(crate::RpcReply::Value(serde_json::json!("slow-ok")))
++                }
++                "Count" => {
++                    use futures::StreamExt;
++                    let n = params.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
++                    Ok(crate::RpcReply::Stream(
++                        futures::stream::iter((0..n).map(|i| serde_json::json!(i))).boxed(),
++                    ))
++                }
++                other => Err(RpcError::UnknownMethod(other.into())),
++            }
++        }
++    }
+ }

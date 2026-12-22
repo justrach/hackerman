@@ -1,0 +1,51 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..cb9e561 100644
+--- a/booking.py
++++ b/booking.py
+@@ -1,8 +1,14 @@
+ """Ticket booking. A buyer first sees the stock, and may try to book later."""
++import sqlite3
++
++# Refuses a negative stock even where schema.py's CHECK was never applied (existing files).
++GUARD = """CREATE TRIGGER IF NOT EXISTS event_not_negative BEFORE UPDATE OF remaining ON event
++WHEN NEW.remaining < 0 BEGIN SELECT RAISE(ABORT, 'remaining below zero'); END"""
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    # The buyer must have seen a ticket, and one must still be free now.
++    return observed > 0 and remaining > 0
+ 
+ 
+ def look(db) -> int:
+@@ -12,10 +18,16 @@ def look(db) -> int:
+ def book(db, buyer: str, observed: int) -> bool:
+     db.execute("BEGIN IMMEDIATE")
+     try:
++        db.execute(GUARD)
+         remaining = look(db)
+         ok = can_book(observed, remaining)
+         if ok:
+-            db.execute("UPDATE event SET remaining = remaining - 1 WHERE id = 1")
++            try:
++                # The CHECK (remaining >= 0) constraint refuses a sale past zero.
++                db.execute("UPDATE event SET remaining = remaining - 1 WHERE id = 1")
++            except sqlite3.IntegrityError:
++                ok = False
++        if ok:
+             db.execute("INSERT INTO ticket (buyer) VALUES (?)", (buyer,))
+         db.execute("COMMIT")
+         return ok
+diff --git a/schema.py b/schema.py
+index afabd14..e7f79b9 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,7 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL CHECK (remaining >= 0));
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """

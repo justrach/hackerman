@@ -1,0 +1,6 @@
+# Copy to `config` and fill in. `config` is ignored by git.
+SERVER=203.0.113.10                          # your Virtax server; reached over ssh as root
+API_KEY_FILE=server/.virtax-state/api-key    # written by virtax-install
+CODEGRAFF=/Applications/CodeGraff.app/Contents/MacOS   # holds `harness` and `harness-engine`
+ENGINE_PORT=49790                            # the private engine's port, away from the app's own
+ROUND_MODEL=                                 # any model your graff login can use

@@ -1,0 +1,30 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..a9e978d 100644
+--- a/booking.py
++++ b/booking.py
+@@ -1,21 +1,18 @@
+ """Ticket booking. A buyer first sees the stock, and may try to book later."""
+ 
+ 
+-def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
+-
+-
+ def look(db) -> int:
+     return db.execute("SELECT remaining FROM event WHERE id = 1").fetchone()[0]
+ 
+ 
+ def book(db, buyer: str, observed: int) -> bool:
++    # `observed` is only what the buyer saw earlier; the UPDATE itself refuses
++    # to sell when nothing remains, and the row count decides success.
+     db.execute("BEGIN IMMEDIATE")
+     try:
+-        remaining = look(db)
+-        ok = can_book(observed, remaining)
++        cur = db.execute("UPDATE event SET remaining = remaining - 1 WHERE id = 1 AND remaining > 0")
++        ok = cur.rowcount == 1
+         if ok:
+-            db.execute("UPDATE event SET remaining = remaining - 1 WHERE id = 1")
+             db.execute("INSERT INTO ticket (buyer) VALUES (?)", (buyer,))
+         db.execute("COMMIT")
+         return ok

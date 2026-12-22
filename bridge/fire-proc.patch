@@ -1,0 +1,569 @@
+diff --git a/.github/workflows/downloads.yml b/.github/workflows/downloads.yml
+index b62a5c2..1ad273c 100644
+--- a/.github/workflows/downloads.yml
++++ b/.github/workflows/downloads.yml
+@@ -87,6 +87,7 @@ jobs:
+       - run: python -B bench/check_bytes_neon.py
+       - run: python -B bench/check_checked_bytes_atomics.py
+       - run: python -B bench/check_os_fire.py
++      - run: python -B bench/check_proc.py
+       - run: python -B bench/check_cross_os_simd.py
+       - run: python -B bench/check_regloop_bugs.py --require-regloop --require-r4 --require-r5 --require-r6 --require-r7 --require-r8
+       - run: python -B bench/check_bit_wrap.py
+diff --git a/bench/check_proc.py b/bench/check_proc.py
+new file mode 100644
+index 0000000..6be627a
+--- /dev/null
++++ b/bench/check_proc.py
+@@ -0,0 +1,174 @@
++#!/usr/bin/env python3
++"""Checked processes: `uses [Proc]` on this host, plus rejected programs and cross-links."""
++from concurrent.futures import ThreadPoolExecutor
++from pathlib import Path
++import os
++import platform
++import shutil
++import subprocess
++import tempfile
++import time
++
++ROOT = Path(__file__).resolve().parents[1]
++FIREC = ROOT / 'firec'
++
++PROGRAM = r'''def put(fd: u64, s: Bytes) : u64 uses [Io] :=
++  try Io.write(fd, s) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
++
++def shut(fd: u64) : u64 uses [Io] :=
++  try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
++
++def get(fd: u64, dst: MutBytes) : u64 uses [Io] :=
++  try Io.read(fd, dst) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
++
++def same(a: Bytes, b: u64) : bool := byteLen(a) != 0 && byteGet(a, 0) = b
++
++def pipe() : u64 uses [Proc] := try Proc.pipe() catch Io.Invalid then 0 catch Io.Failure then 0
++
++def spawn(argv: Bytes, i: u64, o: u64, e: u64) : u64 uses [Proc] :=
++  try Proc.spawn(argv, i, o, e)
++  catch Io.Missing then 4294967301
++  catch Io.Denied then 4294967302
++  catch Io.Invalid then 4294967303
++  catch Io.Failure then 4294967304
++
++def wait(pid: u64, ms: u64) : u64 uses [Proc] :=
++  try Proc.wait(pid, ms) catch Io.Invalid then 70000 catch Io.Failure then 70001
++
++def signal(pid: u64, n: u64) : u64 uses [Proc] :=
++  try Proc.kill(pid, n) catch Io.Invalid then 1 catch Io.Failure then 2
++
++def exec(argv: Bytes, i: u64) : u64 uses [Proc] :=
++  try Proc.exec(argv, i)
++  catch Io.Missing then 41 catch Io.Denied then 42 catch Io.Invalid then 43 catch Io.Failure then 44
++
++def envInto(name: Bytes, dst: MutByteBuf) : u64 uses [Proc] :=
++  try Proc.env(name, dst)
++  catch Io.Missing then 51 catch Io.Denied then 52 catch Io.Invalid then 53 catch Io.Failure then 54
++
++partial def drain(fd: u64, buf: ByteBuf) : u64 uses [Io] :=
++  if byteBufLen(buf) = 0 then byteBufDrop(buf) else
++  let n := get(fd, byteBufMutBytes(buf));
++  if n = 0 || n > byteBufLen(buf) then byteBufDrop(buf) else
++  let w := put(1, byteBufSlice(buf, 0, n));
++  drain(fd, buf)
++
++partial def main() : u64 uses [Cli, Io, Proc] :=
++  if Cli.argc() < 2 then 2 else
++  let mode := Cli.arg(1);
++  let m := byteBufBytes(mode);
++  if same(m, 101) then (
++    let v := byteBuf(3);
++    let r := envInto(lit("FIRE_PROC_TEST"), mutBuf(v));
++    if r != 0 then r else let w := put(1, byteBufBytes(v)); 0) else
++  if same(m, 99) then (
++    let p := pipe();
++    if p = 0 then 3 else
++    let r := p % 4294967296;
++    let w := p / 4294967296;
++    let pid := spawn(lit("sh\0-c\0echo out; echo err >&2; exit 7\0"), 0, w, 1);
++    let c := shut(w);
++    let d := drain(r, byteBuf(5));
++    wait(pid, 18446744073709551615)) else
++  if same(m, 116) then (
++    let pid := spawn(lit("sh\0-c\0sleep 30 & sleep 30\0"), 0, 1, 2);
++    let first := wait(pid, 100);
++    let k := signal(pid, 9);
++    let last := wait(pid, 5000);
++    if first = 65536 && k = 0 && last = 265 then 0 else 1) else
++  if same(m, 120) then (
++    let p := pipe();
++    if p = 0 then 3 else
++    let w := p / 4294967296;
++    let a := put(w, lit("through exec\n"));
++    let c := shut(w);
++    exec(lit("cat\0"), p % 4294967296)) else
++  if same(m, 109) then (
++    let pid := spawn(lit("/no/such/program\0"), 0, 1, 2);
++    if pid = 4294967301 && exec(lit("/no/such/program\0"), 0) = 41 then 0 else 1) else
++  if same(m, 105) then (
++    let a := spawn(lit("true"), 0, 1, 2);
++    let b := spawn(lit("\0"), 0, 1, 2);
++    let c := spawn(lit("true\0"), 1, 1, 2);
++    let d := spawn(lit("true\0"), 0, 0, 2);
++    let e := wait(0, 0);
++    let f := signal(1, 9);
++    let g := signal(0, 9);
++    if a = 4294967303 && b = a && c = a && d = a && e = 70000 && f = 1 && g = 1 then 0 else 1) else
++  if same(m, 102) then (
++    let held := pipe();
++    let pid := spawn(lit("sh\0-c\0for f in 3 4 5 6 7 8 9; do if : 2>/dev/null >&$f; then exit 1; fi; done\0"), 0, 1, 2);
++    wait(pid, 5000)) else 2
++'''
++
++REJECT = {
++    'undeclared capability': ('def f() : u64 := try Proc.pipe() catch Io.Invalid then 0 catch Io.Failure then 0\n', 'requires uses [Proc]'),
++    'unhandled error': ('def f() : u64 uses [Proc] := Proc.pipe()\n', 'unhandled error Io.Invalid'),
++    'missing case': ('def f(p: u64) : u64 uses [Proc] := try Proc.wait(p, 0) catch Io.Invalid then 0\n', 'Io.Failure'),
++    'argv is bytes': ('def f(p: u64) : u64 uses [Proc] := try Proc.exec(p, 0) catch Io.Missing then 0 catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0\n', ''),
++    'eval cannot spawn': ('#eval try Proc.pipe() catch Io.Invalid then 0 catch Io.Failure then 0\n', ''),
++}
++
++
++def firec(*args):
++    return subprocess.run([str(FIREC), *map(str, args)], capture_output=True, text=True)
++
++
++def build(work, target):
++    out = work / (target or 'host')
++    r = firec('build', work / 'proc.fire', '-o', out, *(['--target', target] if target else []))
++    assert r.returncode == 0, f'{target}: {r.stdout}{r.stderr}'
++    return out
++
++
++def behaviour(exe, prefix=()):
++    def run(mode, env=None):
++        return subprocess.run([*prefix, str(exe), mode], capture_output=True, text=True, timeout=20,
++                              env={**os.environ, **(env or {})})
++    r = run('env', {'FIRE_PROC_TEST': 'a b\u00e9'})
++    assert (r.returncode, r.stdout) == (0, 'a b\u00e9'), r
++    assert run('env').returncode == 51
++    r = run('capture')
++    assert (r.returncode, r.stdout, r.stderr) == (7, 'out\nerr\n', ''), r
++    start = time.monotonic()
++    assert run('timeout').returncode == 0
++    # The grandchild shares our pipe: reading to EOF proves the group died.
++    assert time.monotonic() - start < 10
++    r = run('xec')
++    assert (r.returncode, r.stdout) == (0, 'through exec\n'), r
++    for mode in ('missing', 'invalid', 'fds'):
++        r = run(mode)
++        assert r.returncode == 0, (mode, r)
++
++
++def main():
++    (ROOT / '.fire-build').mkdir(exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-proc-') as td:
++        work = Path(td)
++        (work / 'proc.fire').write_text(PROGRAM)
++        ax = firec('--axioms', work / 'proc.fire')
++        for name in ('env', 'pipe', 'spawn', 'wait', 'kill', 'exec'):
++            assert f'fire_proc_{name} [standard: runtime/proc.c]' in ax.stdout, ax.stdout + ax.stderr
++
++        def rejected(item):
++            i, (name, (src, text)) = item
++            path = work / f'bad{i}.fire'
++            path.write_text(src)
++            r = firec('check', path)
++            assert r.returncode != 0 and text in r.stdout + r.stderr, (name, r.stdout, r.stderr)
++
++        targets = ['linux-x64', 'linux-arm64'] if shutil.which('zig') else []
++        mac = platform.system() == 'Darwin' and platform.machine() == 'arm64'
++        rosetta = mac and subprocess.run(['arch', '-x86_64', '/usr/bin/true'], capture_output=True).returncode == 0
++        with ThreadPoolExecutor(4) as pool:
++            list(pool.map(rejected, enumerate(REJECT.items())))
++            built = list(pool.map(lambda t: build(work, t), [None, *(['macos-x64'] if rosetta else []), *targets]))
++        behaviour(built[0])
++        if rosetta:
++            behaviour(built[1], ('arch', '-x86_64'))
++    print('PASS: checked processes (host' + (', macos-x64' if rosetta else '')
++          + (', Linux cross-links' if targets else '') + ', rejected programs, axioms)')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/bootstrap/build-cache.sh b/bootstrap/build-cache.sh
+index 8f8fcbf..ef5d3ee 100644
+--- a/bootstrap/build-cache.sh
++++ b/bootstrap/build-cache.sh
+@@ -54,7 +54,7 @@ cache_key() {
+ cache_hashes() {
+     exec /usr/bin/openssl dgst -sha256 -r "$@" "$root/bootstrap/link.sh" "$root/bootstrap/build-cache.sh" "$root/bootstrap/sys-codec-runtime.sh" \
+         "$root/runtime/metal.m" "$root/runtime/metal.h" "$root/runtime/plan.h" "$root/runtime/parallel.m" \
+-        "$root/runtime/heap.c" "$root/runtime/heap.h" "$root/runtime/os.c" "$root/runtime/os.h" \
++        "$root/runtime/heap.c" "$root/runtime/heap.h" "$root/runtime/os.c" "$root/runtime/os.h" "$root/runtime/proc.c" \
+         "$root/runtime/float.c" "$root/runtime/float.h" "$root/runtime/disk.c" "$root/runtime/distances.c" "$root/runtime/grid.h" \
+         "$root/runtime/sys_services.h" "$root/runtime/sys_store.c" "$root/runtime/sys_io.c" "$root/runtime/sys_math.c" \
+         "$root/runtime/sys_codec.fire" "$root/runtime/sys_codec_abi.c" "$root/runtime/sys_image.m" \
+diff --git a/bootstrap/bytebuf.fire b/bootstrap/bytebuf.fire
+index b50031a..9c4efd8 100644
+--- a/bootstrap/bytebuf.fire
++++ b/bootstrap/bytebuf.fire
+@@ -6,16 +6,16 @@ partial def bbIsOp(a:u64):bool:=(a>=85&&a<=99)||(a>=120&&a<=127)||a=130||a=131||
+ partial def bbIsPureOp(a:u64):bool:=a=86||a=87||a=88||a=94||a=99||a=121||a=123||a=126||a=127
+ partial def ZJ(t:u64):bool:=ioConstVal(t)!=1024
+ partial def ioConstVal(t:u64):u64:=if a6(t,"Io.cwd")then 18446744073709551615 else if a6(t,"Io.stdin")||a6(t,"Io.O_RDONLY")then 0 else if a6(t,"Io.stdout")||a6(t,"Io.O_WRONLY")||a6(t,"Io.AT_SYMLINK_NOFOLLOW")then 1 else if a6(t,"Io.stderr")||a6(t,"Io.O_RDWR")then 2 else let r:=svP(t,4,"Io.O_CREAT","Io.O_EXCL","Io.O_TRUNC","Io.O_APPEND","Io.O_DIRECTORY","Io.O_NOFOLLOW")+svP(t,256,"Io.O_NONBLOCK","Io.O_CLOEXEC",0,0,0,0);if r!=0 then r else 1024
+-partial def osOp(t:u64):u64:=svK(t,100,"Cli.argc","Cli.arg","Cli.argCopy","Cli.exit","Io.open","Io.openat")+svK(t,106,"Io.close","Io.read","Io.pread","Io.write","Io.fstat","Io.lstat")+svK(t,112,"Io.fstatat","Io.isatty","Dir.opendir","Dir.fdopendir","Dir.dirfd","Dir.readdir")+(if a6(t,"Dir.closedir")then 118 else 0)+(if a6(t,"Io.getcwd")then 119 else 0)+(if a6(t,"Io.mapFile")then 128 else 0)+(if a6(t,"Dir.readbulk")then 129 else 0)
+-partial def osAnyOp(a:u64):bool:=(a>=100&&a<=119)||a=128||a=129
+-partial def osPairOp(a:u64):bool:=a=104||a=105||a=107||a=108||a=109||(a>=114&&a<=117)||a=128||a=129
+-partial def osStatusOp(a:u64):bool:=a=106||a=110||a=111||a=112||a=118||a=119
+-partial def osCap(a:u64):u64:=if a<=103 then 128 else if a<=113||a=119||a=128 then 256 else 512
+-partial def osArity(a:u64):u64:=if a=100 then 0 else if a=101||a=103||a=106||(a>=113&&a<=116)||a=118||a=119||a=128 then 1 else if a=102||a=107||a=109||a=110||a=111||a=117||a=129 then 2 else if a=104||a=108 then 3 else 4
+-partial def osSymbol(a:u64):u64:=if a=101||a=102 then"fire_os_arg_copy"else if a>=100&&a<=119 then svS(a,100,"fire_os_argc",0,0,"fire_os_exit","fire_os_open","fire_os_openat")+svS(a,106,"fire_os_close","fire_os_read","fire_os_pread","fire_os_write","fire_os_fstat","fire_os_lstat")+svS(a,112,"fire_os_fstatat","fire_os_isatty","fire_os_opendir","fire_os_fdopendir","fire_os_dirfd","fire_os_readdir")+svS(a,118,"fire_os_closedir","fire_os_getcwd",0,0,0,0)else if a=128 then"fire_os_map_file"else"fire_os_dir_readbulk"
+-partial def osArgWant(a:u64,i:u64):u64:=if a=102&&i=1 then 12 else if(a=104||a=111||a=114)&&i=0 then 9 else if(a=105||a=109||a=112)&&i=1 then 9 else if(a=107||a=108)&&i=1 then 10 else if(a=110||a=111)&&i=1 then 15 else if a=112&&i=2 then 15 else if(a=117||a=129)&&i=1 then 13 else if a=119&&i=0 then 13 else 1
++partial def osOp(t:u64):u64:=svK(t,100,"Cli.argc","Cli.arg","Cli.argCopy","Cli.exit","Io.open","Io.openat")+svK(t,106,"Io.close","Io.read","Io.pread","Io.write","Io.fstat","Io.lstat")+svK(t,112,"Io.fstatat","Io.isatty","Dir.opendir","Dir.fdopendir","Dir.dirfd","Dir.readdir")+(if a6(t,"Dir.closedir")then 118 else 0)+(if a6(t,"Io.getcwd")then 119 else 0)+(if a6(t,"Io.mapFile")then 128 else 0)+(if a6(t,"Dir.readbulk")then 129 else 0)+svK(t,310,"Proc.env","Proc.pipe","Proc.spawn","Proc.wait","Proc.kill","Proc.exec")
++partial def osAnyOp(a:u64):bool:=(a>=100&&a<=119)||a=128||a=129||(a>=310&&a<=315)
++partial def osPairOp(a:u64):bool:=a=104||a=105||a=107||a=108||a=109||(a>=114&&a<=117)||a=128||a=129||(a>=311&&a<=313)
++partial def osStatusOp(a:u64):bool:=a=106||a=110||a=111||a=112||a=118||a=119||a=310||a=314||a=315
++partial def osCap(a:u64):u64:=if a>=310 then 16384 else if a<=103 then 128 else if a<=113||a=119||a=128 then 256 else 512
++partial def osArity(a:u64):u64:=if a=100||a=311 then 0 else if a=101||a=103||a=106||(a>=113&&a<=116)||a=118||a=119||a=128 then 1 else if a=102||a=107||a=109||a=110||a=111||a=117||a=129||a=310||a>=313 then 2 else if a=104||a=108 then 3 else 4
++partial def osSymbol(a:u64):u64:=if a>=310 then(if b5()then aC(0,"Proc services require macOS or Linux")else svS(a,310,"fire_proc_env","fire_proc_pipe","fire_proc_spawn","fire_proc_wait","fire_proc_kill","fire_proc_exec"))else if a=101||a=102 then"fire_os_arg_copy"else if a>=100&&a<=119 then svS(a,100,"fire_os_argc",0,0,"fire_os_exit","fire_os_open","fire_os_openat")+svS(a,106,"fire_os_close","fire_os_read","fire_os_pread","fire_os_write","fire_os_fstat","fire_os_lstat")+svS(a,112,"fire_os_fstatat","fire_os_isatty","fire_os_opendir","fire_os_fdopendir","fire_os_dirfd","fire_os_readdir")+svS(a,118,"fire_os_closedir","fire_os_getcwd",0,0,0,0)else if a=128 then"fire_os_map_file"else"fire_os_dir_readbulk"
++partial def osArgWant(a:u64,i:u64):u64:=if a>=310 then(if i=0&&(a=310||a=312||a=315)then 9 else if a=310 then 13 else 1)else if a=102&&i=1 then 12 else if(a=104||a=111||a=114)&&i=0 then 9 else if(a=105||a=109||a=112)&&i=1 then 9 else if(a=107||a=108)&&i=1 then 10 else if(a=110||a=111)&&i=1 then 15 else if a=112&&i=2 then 15 else if(a=117||a=129)&&i=1 then 13 else if a=119&&i=0 then 13 else 1
+ partial def ZO(t:u64,a:u64,b:u64,c:u64,i:u64):u64:=let d:=osArity(c);if a=0||i=d then(if a=0&&i=d then 0 else aC(pos(t),"wrong number of OS call arguments"))else let e:=tyExpr(a,b,osArgWant(c,i));ZO(t,cell(a+5),b,c,i+1)
+-partial def osErrCases(a:u64):u64:=if a=104||a=105||a=111||a=112||a=114 then errCons(9,errCons(10,errCons(11,errCons(12,0,0),0),0),0)else if a=107||a=108||a=109||a=128 then errCons(10,errCons(11,errCons(12,0,0),0),0)else if a=116 then errCons(11,0,0)else errCons(11,errCons(12,0,0),0)
++partial def osErrCases(a:u64):u64:=if a=310||a=312||a=315||a=104||a=105||a=111||a=112||a=114 then errCons(9,errCons(10,errCons(11,errCons(12,0,0),0),0),0)else if a=107||a=108||a=109||a=128 then errCons(10,errCons(11,errCons(12,0,0),0),0)else if a=116 then errCons(11,0,0)else errCons(11,errCons(12,0,0),0)
+ partial def floatOp(t:u64):u64:=svK(t,1,"Float.fromI64","Float.fromU64","Float.toI64","Float.add","Float.sub","Float.mul")+svK(t,7,"Float.div","Float.mod","Float.pow","Float.neg","Float.sqrt","Float.floor")+svK(t,13,"Float.cmp","Float.parse","Float.format",0,0,0)
+ partial def floatArity(k:u64):u64:=if k<=3||(k>=10&&k<=12)||k=14 then 1 else if k=15 then 3 else 2
+ partial def floatSymbol(k:u64):u64:=if k>=1&&k<=14 then svS(k,1,"fire_f64_from_i64","fire_f64_from_u64","fire_f64_to_i64","fire_f64_add","fire_f64_sub","fire_f64_mul")+svS(k,7,"fire_f64_div","fire_f64_mod","fire_f64_pow","fire_f64_neg","fire_f64_sqrt","fire_f64_floor")+(if k=13 then"fire_f64_cmp"else 0)+(if k=14 then"fire_f64_parse"else 0)else"fire_f64_format"
+diff --git a/bootstrap/link.sh b/bootstrap/link.sh
+index 275de70..cc92ae4 100755
+--- a/bootstrap/link.sh
++++ b/bootstrap/link.sh
+@@ -49,8 +49,9 @@ EOF
+                 ld "$@" "$obj" "$rt" -o "$out"
+                 exit $?
+             fi
+-            os=no; sys_store=no; sys_io=no; sys_math=no; sys_codec=no
++            os=no; proc=no; sys_store=no; sys_io=no; sys_math=no; sys_codec=no
+             case $imports in *fire_os_*) os=yes ;; esac
++            case $imports in *fire_proc_*) proc=yes; os=yes ;; esac
+             case $imports in *fire_sys_store_*) sys_store=yes ;; esac
+             case $imports in *fire_sys_cli_*|*fire_sys_clock_*|*fire_sys_console_*|*fire_sys_mmap_*|*fire_sys_read_store*|*fire_sys_file_*|*fire_sys_dir_*) sys_io=yes; sys_store=yes; os=yes ;; esac
+             case $imports in *fire_sys_store_crc32*|*fire_sys_store_adler32*|*fire_sys_store_base64*|*fire_sys_store_fnv1a64*|*fire_sys_f32_to_f16_bits*) sys_codec=yes; sys_store=yes ;; esac
+@@ -88,6 +89,7 @@ EOF
+             case $imports in *fire_disk_*) set -- "$@" -O2 "${0%/*}/../runtime/disk.c" ;; esac
+             case $imports in *fire_heap_*) set -- "$@" -O3 "${0%/*}/../runtime/heap.c" ;; esac
+             if [ "$os" = yes ]; then set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/os.c"; fi
++            if [ "$proc" = yes ]; then set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/proc.c"; fi
+             case $imports in *fire_f64_*) set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/float.c" -lm ;; esac
+             case $imports in *fire_distances*) set -- "$@" -O3 -DFIRE_GRID_CPU_ONLY "${0%/*}/../runtime/distances.c" ;; esac
+             if [ "$os" = yes ]; then
+@@ -164,10 +166,11 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
+         fi
+         set -- "$@" "$tool_work/tools.a" ;;
+     esac
+-    heap=no; maps=no; disk=no; os=no; flt=no; sys_store=no; sys_io=no; sys_math=no; sys_codec=no; sys_metal=no; sys_metal_rt=no; sys_img=no
++    heap=no; maps=no; disk=no; os=no; proc=no; flt=no; sys_store=no; sys_io=no; sys_math=no; sys_codec=no; sys_metal=no; sys_metal_rt=no; sys_img=no
+     case $imports in *_fire_disk_*) disk=yes ;; esac
+     case $imports in *_fire_heap_*) heap=yes ;; esac
+     case $imports in *_fire_os_*) os=yes ;; esac
++    case $imports in *_fire_proc_*) proc=yes; os=yes ;; esac
+     case $imports in *_fire_f64_*) flt=yes ;; esac
+     case $imports in *_fire_sys_store_*) sys_store=yes ;; esac
+     case $imports in *_fire_sys_cli_*|*_fire_sys_clock_*|*_fire_sys_console_*|*_fire_sys_mmap_*|*_fire_sys_read_store*|*_fire_sys_file_*|*_fire_sys_dir_*) sys_io=yes; sys_store=yes; os=yes ;; esac
+@@ -209,6 +212,10 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
+         runtime_object os -std=c11 -O2 -fstack-protector-strong -Wall -Wextra -c "$root/runtime/os.c"
+         set -- "$@" "$bridge/os.o"
+     fi
++    if [ "$proc" = yes ]; then
++        runtime_object proc -std=c11 -O2 -fstack-protector-strong -Wall -Wextra -c "$root/runtime/proc.c"
++        set -- "$@" "$bridge/proc.o"
++    fi
+     if [ "$flt" = yes ]; then
+         runtime_object float -std=c11 -O2 -fstack-protector-strong -Wall -Wextra -c "$root/runtime/float.c"
+         set -- "$@" "$bridge/float.o"
+diff --git a/bootstrap/services.fire b/bootstrap/services.fire
+index 799f078..4911f20 100644
+--- a/bootstrap/services.fire
++++ b/bootstrap/services.fire
+@@ -1,6 +1,6 @@
+ partial def qT(a:u64):u64:=a2(a)
+ partial def qM(a:u64,b:u64):u64:=aV(a,b)
+-partial def serviceList(c:u64):u64:=let a:=pGlobal();let b:=svP(a,1,"Console.Write","Disk.Read","Disk.Write","Disk.Test","Lock","Atomic")+svP(a,64,"Files.Read","Cli","Io","Dir","Clock","Metal")+svP(a,4096,"Store","Console.Read",0,0,0,0);if b=0 then aC(pos(a),"unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test, Lock, Atomic, Files.Read, Cli, Io, Dir, Clock, Metal, Store or Console.Read")else if c/b%2!=0 then aC(pos(a),"duplicate service")else if pEat(",")then serviceList(c+b)else let d:=qN("]","expected ']' after services");c+b
++partial def serviceList(c:u64):u64:=let a:=pGlobal();let b:=svP(a,1,"Console.Write","Disk.Read","Disk.Write","Disk.Test","Lock","Atomic")+svP(a,64,"Files.Read","Cli","Io","Dir","Clock","Metal")+svP(a,4096,"Store","Console.Read","Proc",0,0,0);if b=0 then aC(pos(a),"unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test, Lock, Atomic, Files.Read, Cli, Io, Dir, Clock, Metal, Store, Console.Read or Proc")else if c/b%2!=0 then aC(pos(a),"duplicate service")else if pEat(",")then serviceList(c+b)else let d:=qN("]","expected ']' after services");c+b
+ partial def serviceAllows(a:u64,b:u64):bool:=a=0||a%2<=b%2&&serviceAllows(a/2,b/2)
+ partial def svK(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64):u64:=if c!=0&&a6(a,c)then b else if d!=0&&a6(a,d)then b+1 else if e!=0&&a6(a,e)then b+2 else if f!=0&&a6(a,f)then b+3 else if g!=0&&a6(a,g)then b+4 else if h!=0&&a6(a,h)then b+5 else 0
+ partial def svS(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64):u64:=if a<b||a>=b+6 then 0 else if a=b then c else if a=b+1 then d else if a=b+2 then e else if a=b+3 then f else if a=b+4 then g else h
+@@ -19,7 +19,7 @@ partial def serviceExtra(a:u64):u64:=if a=71||a=72 then imm(2,if a=72 then 44 el
+ partial def xServiceExtra(a:u64):u64:=if a=71||a=72 then bF(bB(2),if a=72 then 44 else 0)else if a=101 then bF(bB(1),0)else 0
+ partial def b7(a:u64):u64:=if cell(a+8)>=51 then cell(a+8)else serviceOp(cell(a+1))
+ partial def serviceNeed(a:u64):u64:=if a=202||a=226||a>=235&&a<=259 then 4096 else if a>=200&&a<=227 then 0 else if a=228 then 4224 else if a=229 then 1024 else if a=230 then 4097 else if a=231||a=232||a=234 then 1 else if a=233 then 12288 else if a=260||a=262||a=265||a=266||a=267 then 4160 else if a=261||a=263||a=264 then 64 else if a=268||a=269||a=271 then 4100 else if a=270 then 4 else if a=273 then 6208 else if a=274||a=281||a=282||a=290||a=292||a=296||a=300||a=306 then 6144 else if a=276 then 2112 else if a>=272&&a<=306 then 2048 else if osAnyOp(a)then osCap(a)else if filesOp(a)then 64 else if a=51||a=56||a=58 then 4 else if a=52||a=57 then 2 else if a=53 then 8 else 16
+-partial def serviceCheck(d:u64):u64:=let c:=b7(d);let a:=serviceNeed(c);let e:=pos(cell(d+1));let b:=cell(103);if a!=0&&!serviceAllows(a,b)then aC(e,if a%2>b%2 then"operation requires uses [Console.Write]"else if a/2%2>b/2%2 then"operation requires uses [Disk.Read]"else if a/4%2>b/4%2 then"operation requires uses [Disk.Write]"else if a/8%2>b/8%2 then"Disk.fault requires uses [Disk.Test]"else if a/16%2>b/16%2 then"with lock requires uses [Lock]"else if a/64%2>b/64%2 then"operation requires uses [Files.Read]"else if a/128%2>b/128%2 then"operation requires uses [Cli]"else if a/256%2>b/256%2 then"operation requires uses [Io]"else if a/512%2>b/512%2 then"operation requires uses [Dir]"else if a/1024%2>b/1024%2 then"operation requires uses [Clock]"else if a/2048%2>b/2048%2 then"operation requires uses [Metal]"else if a/4096%2>b/4096%2 then"operation requires uses [Store]"else"operation requires uses [Console.Read]")else let f:=if sysServiceOp(c)then put(104,1)else 0;let g:=if a/128%2!=0 then put(114,1)else 0;if(osPairOp(c)||osStatusOp(c))&&cell(d+8)!=c then aC(e,"OS operation requires error handling")else if filesOp(c)&&cell(d+8)!=c then aC(e,"file operation requires error handling")else if(c=51||c>=56&&c<=58)&&cell(d+8)!=c then aC(e,"disk operation requires error handling")else 0
++partial def serviceCheck(d:u64):u64:=let c:=b7(d);let a:=serviceNeed(c);let e:=pos(cell(d+1));let b:=cell(103);if a!=0&&!serviceAllows(a,b)then aC(e,if a%2>b%2 then"operation requires uses [Console.Write]"else if a/2%2>b/2%2 then"operation requires uses [Disk.Read]"else if a/4%2>b/4%2 then"operation requires uses [Disk.Write]"else if a/8%2>b/8%2 then"Disk.fault requires uses [Disk.Test]"else if a/16%2>b/16%2 then"with lock requires uses [Lock]"else if a/64%2>b/64%2 then"operation requires uses [Files.Read]"else if a/128%2>b/128%2 then"operation requires uses [Cli]"else if a/256%2>b/256%2 then"operation requires uses [Io]"else if a/512%2>b/512%2 then"operation requires uses [Dir]"else if a/1024%2>b/1024%2 then"operation requires uses [Clock]"else if a/2048%2>b/2048%2 then"operation requires uses [Metal]"else if a/4096%2>b/4096%2 then"operation requires uses [Store]"else if a=16384 then"operation requires uses [Proc]"else"operation requires uses [Console.Read]")else let f:=if sysServiceOp(c)then put(104,1)else 0;let g:=if a/128%2!=0 then put(114,1)else 0;if(osPairOp(c)||osStatusOp(c))&&cell(d+8)!=c then aC(e,"OS operation requires error handling")else if filesOp(c)&&cell(d+8)!=c then aC(e,"file operation requires error handling")else if(c=51||c>=56&&c<=58)&&cell(d+8)!=c then aC(e,"disk operation requires error handling")else 0
+ partial def serviceArity(a:u64):u64:=if a=229||a=234||a=272||a=290 then 0 else if a=200||a>=207&&a<=210||a=212||a>=214&&a<=217||a>=222&&a<=227||a=228||a=232||a=233||a>=235&&a<=237||a=252||a=261||a=264||a=270||a=286||a=287||a=289||a=292 then 1 else if a=201||a>=203&&a<=206||a=211||a=213||a>=218&&a<=221||a=231||a=238||a=240||a=242||a=244||a=246||a=248||a=255||a=263||a=275||a=276||a=288||a=291||a=293||a=294||a=298||a=302||a=303 then 2 else if a=202||a=239||a=241||a=243||a=245||a=247||a=249||a=254||a>=256&&a<=259||a=260||a>=265&&a<=268||a=271||a=280||a=284||a=295||a=297||a=301 then 3 else if a=230||a=253||a=269||a=277||a=278||a=279||a=283||a=306 then 4 else if a=250||a=251||a=262||a=273||a=274||a=296||a=299||a=300 then 5 else if a=281||a=282||a=304 then 6 else if a=305 then 7 else 8
+ partial def serviceArgs(d:u64,c:u64,e:u64,b:u64,a:u64):u64:=let f:=serviceArity(b);if c=0||a=f then if c=0&&a=f then 0 else aC(pos(d),"wrong number of arguments")else let g:=if b=231&&a=1||b=252&&a=0||b=253&&a=3||b=254&&a=2 then 5 else 1;let h:=if b=255&&a=0&&(cell(c)!=4||cell(c+8)!=255)then aC(pos(d),"Store.lit requires an ASCII string literal")else 0;let i:=tyExpr(c,e,g);serviceArgs(d,cell(c+5),e,b,a+1)
+ partial def serviceViews(c:u64,a:u64,d:u64,b:u64):u64:=if a=0||b=0 then if a=0&&b=0 then 0 else aC(pos(c),"wrong number of file arguments")else let e:=tyExpr(a,d,5);serviceViews(c,cell(a+5),d,b-1)
+diff --git a/bootstrap/types.fire b/bootstrap/types.fire
+index 1cacf93..d5071a3 100644
+--- a/bootstrap/types.fire
++++ b/bootstrap/types.fire
+@@ -20,7 +20,7 @@ partial def tyCallee(e:u64):u64:=let t:=cell(e+1);let d:=tyFind(t,cell(tyBucket(
+ -- Nine denotes a variadic external with at most eight word arguments.
+ partial def tyIntrinsic(t:u64):u64:=if cell(t+1)>4&&matchText(pos(t),4,"sys_")then 9 else if a6(t,"rtRoot")||a6(t,"rtTarget")then 0 else if a6(t,"rtSetRoot")||a6(t,"rtLoad")||a6(t,"rtByte")||a6(t,"rtHalf")||a6(t,"rtWord")then 1 else if a6(t,"rtStore")||a6(t,"rtSetByte")||a6(t,"rtSetHalf")||a6(t,"rtSetWord")then 2 else aC(pos(t),"unknown function")
+ partial def tyArgs(t:u64,a:u64,p:u64,b:u64,c:u64,n:u64):u64:=if a=0 then if n=c||c=9 then 0 else aC(pos(t),"too few arguments")else if n=c||n=8 then aC(pos(t),"too many arguments")else let d:=tyExpr(a,b,if p=0 then 1 else cell(p+1));let e:=if p=0 then 0 else cell(p+2);tyArgs(t,cell(a+5),e,b,c,n+1)
+-partial def tyCall(e:u64,a:u64):u64:=let t:=cell(e+1);let d:=tyCallee(e);let b:=if d=0&&!a4()then b7(e)else 0;let c:=if d!=0 then cell(d+8)else if a4()then tyIntrinsic(t)else if b=51||b=56 then 2 else 1;let f:=if d=0 then 0 else cell(d+2);let g:=if osAnyOp(b)then ZO(t,cell(e+2),a,b,0)else if filesOp(b)then filesArgs(t,cell(e+2),a,b,0)else if sysServiceOp(b)then serviceArgs(t,cell(e+2),a,b,0)else if b>=56 then serviceViews(t,cell(e+2),a,c)else tyArgs(t,cell(e+2),f,a,c,0);let h:=if b=101||b=102||b=117||b=119||b=128||b=129 then put(113,1)else 0;let i:=if b=110||b=111||b=112 then put(118,1)else 0;let j:=if!a4()&&serviceOpaque(e)then serviceRecord(e)else 0;if d!=0 then cell(d+3)else if b=57||filesOp(b)||osPairOp(b)then 4 else if b=101||b=102 then 12 else 1
++partial def tyCall(e:u64,a:u64):u64:=let t:=cell(e+1);let d:=tyCallee(e);let b:=if d=0&&!a4()then b7(e)else 0;let c:=if d!=0 then cell(d+8)else if a4()then tyIntrinsic(t)else if b=51||b=56 then 2 else 1;let f:=if d=0 then 0 else cell(d+2);let g:=if osAnyOp(b)then ZO(t,cell(e+2),a,b,0)else if filesOp(b)then filesArgs(t,cell(e+2),a,b,0)else if sysServiceOp(b)then serviceArgs(t,cell(e+2),a,b,0)else if b>=56 then serviceViews(t,cell(e+2),a,c)else tyArgs(t,cell(e+2),f,a,c,0);let h:=if b=101||b=102||b=117||b=119||b=128||b=129||b=310 then put(113,1)else 0;let i:=if b=110||b=111||b=112 then put(118,1)else 0;let j:=if!a4()&&serviceOpaque(e)then serviceRecord(e)else 0;if d!=0 then cell(d+3)else if b=57||filesOp(b)||osPairOp(b)then 4 else if b=101||b=102 then 12 else 1
+ -- A variable or function can supply a numeric context to a nearby literal.
+ -- Cache hints (including no hint) in E[11] on arithmetic and if nodes only.
+ partial def tyHint(e:u64,a:u64):u64:=let b:=cell(e);if b=5 then tyVariable(e,a)else if b=126 then 9 else if b=131 then 12 else if b=6 then let c:=heapOp(e,a);if c!=0 then heapResult(c)else let d:=bbOp(e,a);if d!=0 then bbResult(d)else if bitOp(e,a)!=0 then 1 else let h:=sliceOp(e,a);if h=146 then 2 else if h!=0 then 1 else if arrOp(e,a)!=0 then 1 else let f:=tyCallee(e);if f!=0 then cell(f+3)else if cell(e+8)=57||filesOp(cell(e+8))||osPairOp(cell(e+8))then 4 else if cell(e+8)=101||cell(e+8)=102 then 12 else 1 else if b=8||(b>=10&&b<=14)then if cell(e+11)!=0 then cell(e+11)-1 else let i:=if b=8 then 3 else 2;let c:=tyHint(cell(e+i),a);let d:=if c!=0 then c else tyHint(cell(e+i+1),a);put(e+11,d+1)-1 else 0
+diff --git a/docs/language.md b/docs/language.md
+index a5ac3df..2a98056 100644
+--- a/docs/language.md
++++ b/docs/language.md
+@@ -450,6 +450,7 @@ Ordinary checked Fire now includes a capability-gated systems runtime for buildi
+ 
+ - **Owned & stack buffers**: `ByteBuf` (affine owned byte buffer, allowed in `def` and `partial def`, auto-dropped on scope exit), `MutByteBuf` (`mutBuf(b)` exclusive borrow), `Stat` (8-word stack-local stat record), `MutStat` (`mutStat(st)`), and `lit("...")` (zero-alloc static ASCII byte slices with exact `byteLen`).
+ - **OS services (`uses [Cli, Io, Dir]`)**: `Cli.{argc,arg,argCopy,exit}`, `Io.{open,openat,close,read,pread,write,mapFile,getcwd,fstat,lstat,fstatat,isatty}`, and `Dir.{opendir,fdopendir,dirfd,readdir,readbulk,closedir}` with typed `try ... catch` error handling (`Io.Missing`, `Io.Denied`, `Io.Invalid`, `Io.Failure`).
++- **Processes (`uses [Proc]`, macOS and Linux)**: `Proc.{env,pipe,spawn,wait,kill,exec}` with the same error cases. See [native CLI runtime](native-cli-runtime.md).
+ - **Handle-based Store, Clock, F32, and Metal 3/4 services**:
+   - `Store.*` (`uses [Store]`): bounds-checked byte/word store handles (`Store.{alloc,free,len,lit,u8,setU8,u16,setU16,u32,setU32,u64,setU64,word,setWord,word32,setWord32,copy,cmp,fromView,cmpView,copyView,crc32,adler32,base64,fnv1a64}`), plus `Files.{mmapOpen,mmapLen,mmapCopy,mmapU64,mmapClose,readStore,exists,decodeImageStore}` (up to 256 concurrent mmaps) and `Disk.{openWrite,writeStore,closeWrite,mkdirs}`.
+   - `Clock.ns()` (`uses [Clock]`): monotonic nanosecond timestamp.
+diff --git a/docs/native-cli-runtime.md b/docs/native-cli-runtime.md
+index dbc770f..2761925 100644
+--- a/docs/native-cli-runtime.md
++++ b/docs/native-cli-runtime.md
+@@ -32,8 +32,9 @@ Capabilities in `D[15]` (`uses [...]`):
+ | `128` | `Cli` | `Cli.argc`, `Cli.arg`, `Cli.argCopy`, `Cli.exit` |
+ | `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty` |
+ | `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.readbulk`, `Dir.closedir` |
++| `16384` | `Proc` | `Proc.env`, `Proc.pipe`, `Proc.spawn`, `Proc.wait`, `Proc.kill`, `Proc.exec` (macOS and Linux) |
+ 
+-The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console.Write` through `Dir` plus PR #28 services), and the proof query buffer is `8 MiB` (`bootstrap/proof.fire`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, `Bit.*`/`bit*`/`ctz`, and `Float.*` require no capability.
++The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console.Write` through `Dir` plus PR #28 services; `Proc` is not ambient, so `#eval` cannot start a process), and the proof query buffer is `8 MiB` (`bootstrap/proof.fire`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, `Bit.*`/`bit*`/`ctz`, and `Float.*` require no capability.
+ 
+ ---
+ 
+@@ -91,6 +92,14 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
+ | `119` | `Io.getcwd(dst: MutByteBuf) : u64` | `Io` | `Io.Invalid, Io.Failure` | `0` | `fire_os_getcwd` |
+ | `128` | `Io.mapFile(fd: u64) : ByteBuf` (non-regular -> `Io.Invalid`; 0-byte -> empty heap; else `MAP_PRIVATE` COW mmap with `cap=0, error=size`) | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `12` | `fire_os_map_file` |
+ | `129` | `Dir.readbulk(dir: u64, dst: MutByteBuf) : u64` (`0`=EOF, else entry count; 8-byte-aligned 64-byte headers `[kind,mode,nlink,dev,ino,size,blocks,nameLen]` + zero-padded name; macOS uses public `getattrlistbulk(2)` with `fstatat` for `VDIR`/unusual entries; Linux uses `readdir`+`fstatat`) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readbulk` |
++| `310` | `Proc.env(name: Bytes, dst: MutByteBuf) : u64` (replaces `dst`; unset -> `Io.Missing`) | `Proc` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `0` | `fire_proc_env` |
++| `311` | `Proc.pipe() : u64` (read end in the low 32 bits, write end in the high 32; both close on exec) | `Proc` | `Io.Invalid, Io.Failure` | `1` | `fire_proc_pipe` |
++| `312` | `Proc.spawn(argv: Bytes, in: u64, out: u64, err: u64) : u64` (returns the pid; see below) | `Proc` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `1` | `fire_proc_spawn` |
++| `313` | `Proc.wait(pid: u64, ms: u64) : u64` (`0..255` exit status, `256+n` killed by signal `n`, `65536` still running after `ms`; `u64` max waits without a limit) | `Proc` | `Io.Invalid, Io.Failure` | `1` | `fire_proc_wait` |
++| `314` | `Proc.kill(pid: u64, sig: u64) : u64` (signals the group that `Proc.spawn` created) | `Proc` | `Io.Invalid, Io.Failure` | `0` | `fire_proc_kill` |
++| `315` | `Proc.exec(argv: Bytes, in: u64) : u64` (replaces this process with `in` as standard input; returns only on error) | `Proc` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `0` | `fire_proc_exec` |
++
++`argv` is a sequence of NUL-terminated strings, for example `lit("ls\0-l\0")`; a missing final NUL or an empty program name is `Io.Invalid`. A program name without `/` is looked up in `PATH`. No shell is involved unless the program names one. `Proc.spawn` makes the child the leader of a new process group and assigns `in`, `out` and `err` to its descriptors 0, 1 and 2 in that order, so `err = 1` means the child's own standard output. On macOS no other descriptor is inherited; on Linux descriptors opened by Fire close on exec. `runtime/proc.c` is a trusted shim like `runtime/os.c`: Fire checks the capability, the argument types and the error handling, not what the other program does. Windows builds reject `Proc`.
+ 
+ ### 4.3 Types (`12..15`), `ByteBuf`, `Stat`, and `lit("...")`
+ 
+diff --git a/firec b/firec
+index 7f55a5e..5e982eb 100755
+--- a/firec
++++ b/firec
+@@ -408,6 +408,7 @@ case $action in
+             origin=''
+             case $sym in
+                 fire_os_*) origin='standard: runtime/os.c' ;;
++                fire_proc_*) origin='standard: runtime/proc.c' ;;
+                 fire_f64_*) origin='standard: runtime/float.c' ;;
+                 fire_sys_store_crc32|fire_sys_store_adler32|fire_sys_store_base64|fire_sys_store_fnv1a64|fire_sys_f32_to_f16_bits) origin='standard: runtime/sys_codec.fire+sys_codec_abi.c' ;;
+                 fire_sys_store_*) origin='standard: runtime/sys_store.c' ;;
+@@ -502,7 +503,7 @@ if [ -n "$target" ]; then
+     # Prefer symbol tables over raw-byte scanning so string literals cannot pull in runtimes.
+     imports=$(nm -u "$work/main.o" 2>/dev/null || zig objdump -t "$work/main.o" 2>/dev/null | grep 'UND' || :)
+     if [ -z "$imports" ] && [ -s "$work/main.o" ]; then
+-        imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_|fire_os_|fire_f64_|fire_tools_[a-z]+' "$work/main.o" || :)
++        imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_|fire_os_|fire_proc_|fire_f64_|fire_tools_[a-z]+' "$work/main.o" || :)
+     fi
+     case $imports in *fire_tools_*)
+         case $target in
+@@ -527,8 +528,9 @@ if [ -n "$target" ]; then
+     case $imports in *fire_heap_*) set -- "$@" "$root/runtime/heap.c" ;; esac
+     case $target:$imports in
+         windows-*:*fire_os_*) set -- "$@" -std=c11 "$root/runtime/os_win.c" -lshell32 ;;
+-        *:*fire_os_*) set -- "$@" -std=c11 "$root/runtime/os.c" ;;
++        *:*fire_os_*|*:*fire_proc_*) set -- "$@" -std=c11 "$root/runtime/os.c" ;;
+     esac
++    case $imports in *fire_proc_*) set -- "$@" -std=c11 "$root/runtime/proc.c" ;; esac
+     case $imports in *fire_f64_*) set -- "$@" -std=c11 "$root/runtime/float.c" ;; esac
+     case $target:$imports in linux-*:*fire_f64_*) set -- "$@" -lm ;; esac
+     case $target:$imports in linux-*:*fire_heap_*|linux-*:*fire_tools_*|linux-*:*fire_os_*) set -- "$@" -pthread ;; esac
+diff --git a/runtime/proc.c b/runtime/proc.c
+new file mode 100644
+index 0000000..924f394
+--- /dev/null
++++ b/runtime/proc.c
+@@ -0,0 +1,147 @@
++// Thin POSIX process shim for checked `uses [Proc]` programs. No policy here:
++// argument vectors, redirection, limits and retries all belong to Fire code.
++#ifdef __APPLE__
++#ifndef _DARWIN_C_SOURCE
++#define _DARWIN_C_SOURCE
++#endif
++#else
++#define _GNU_SOURCE
++#endif
++#include "os.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++extern char **environ;
++
++enum { PROC_RUNNING = 65536, PROC_MAX_ARGS = 4096 };
++
++static uint64_t proc_errno(int e, int full) {
++    switch (e) {
++        case ENOENT: return full ? FIRE_OS_ERR_MISSING : FIRE_OS_ERR_FAILURE;
++        case EACCES: case EPERM: return full ? FIRE_OS_ERR_DENIED : FIRE_OS_ERR_FAILURE;
++        case EINVAL: case EBADF: case ESRCH: case ECHILD:
++        case ENOTDIR: case ENAMETOOLONG: case ELOOP: return FIRE_OS_ERR_INVALID;
++        default: return FIRE_OS_ERR_FAILURE;
++    }
++}
++static FireBuffer *proc_pair(uint64_t value, uint64_t err) {
++    FireBuffer *p = calloc(1, sizeof(FireBuffer) + 2 * sizeof(uint64_t));
++    if (!p) { fputs("Fire proc: cannot allocate result pair\n", stderr); _Exit(EXIT_FAILURE); }
++    p->length = 2; p->words[0] = value; p->words[1] = err; return p;
++}
++
++/* argv is a sequence of NUL-terminated strings: lit("ls\0-l\0"). The copy and
++   the pointer table share one allocation. */
++static uint64_t proc_argv(const FireBytes *s, char ***out) {
++    if (!s || !s->ptr || !s->len || s->len > (UINT64_C(1) << 20)) return FIRE_OS_ERR_INVALID;
++    if (s->ptr[s->len - 1] != 0 || s->ptr[0] == 0) return FIRE_OS_ERR_INVALID;
++    size_t n = 0, len = (size_t)s->len;
++    for (size_t i = 0; i < len; ++i) n += s->ptr[i] == 0;
++    if (n > PROC_MAX_ARGS) return FIRE_OS_ERR_INVALID;
++    char **v = malloc((n + 1) * sizeof(char *) + len);
++    if (!v) return FIRE_OS_ERR_FAILURE;
++    char *text = (char *)(v + n + 1);
++    memcpy(text, s->ptr, len);
++    for (size_t i = 0; i < n; ++i) { v[i] = text; text += strlen(text) + 1; }
++    v[n] = NULL; *out = v; return FIRE_OS_OK;
++}
++
++uint64_t fire_proc_env(const FireBytes *name, FireByteBuf *dst) {
++    if (!dst || !name || !name->ptr || !name->len || name->len > 1024) return FIRE_OS_ERR_INVALID;
++    if (memchr(name->ptr, 0, (size_t)name->len) || memchr(name->ptr, '=', (size_t)name->len)) return FIRE_OS_ERR_INVALID;
++    char key[1025];
++    memcpy(key, name->ptr, (size_t)name->len); key[name->len] = 0;
++    const char *value = getenv(key);
++    if (!value) return FIRE_OS_ERR_MISSING;
++    FireBytes src = { (const uint8_t *)value, (uint64_t)strlen(value) };
++    fire_os_buf_append(fire_os_buf_trunc(dst, 0), &src);
++    return FIRE_OS_OK;
++}
++
++/* Read end in the low 32 bits, write end in the high 32. Both close on exec. */
++FireBuffer *fire_proc_pipe(void) {
++    int fd[2];
++#ifdef __linux__
++    if (pipe2(fd, O_CLOEXEC)) return proc_pair(0, proc_errno(errno, 0));
++#else
++    if (pipe(fd)) return proc_pair(0, proc_errno(errno, 0));
++    if (fcntl(fd[0], F_SETFD, FD_CLOEXEC) || fcntl(fd[1], F_SETFD, FD_CLOEXEC)) {
++        int e = errno; close(fd[0]); close(fd[1]); return proc_pair(0, proc_errno(e, 0));
++    }
++#endif
++    return proc_pair((uint64_t)fd[0] | (uint64_t)fd[1] << 32, 0);
++}
++
++/* The child leads a new process group and gets only descriptors 0, 1 and 2.
++   They are assigned in that order, so err = 1 means "the child's stdout". */
++FireBuffer *fire_proc_spawn(const FireBytes *args, uint64_t in, uint64_t out, uint64_t err) {
++    if (in == 1 || in == 2 || !out || !err || in > INT_MAX || out > INT_MAX || err > INT_MAX)
++        return proc_pair(0, FIRE_OS_ERR_INVALID);
++    char **argv = NULL; uint64_t bad = proc_argv(args, &argv);
++    if (bad) return proc_pair(0, bad);
++    posix_spawn_file_actions_t fa; posix_spawnattr_t at; pid_t pid = 0;
++    int e = posix_spawn_file_actions_init(&fa);
++    if (e) { free(argv); return proc_pair(0, proc_errno(e, 0)); }
++    if ((e = posix_spawnattr_init(&at))) {
++        posix_spawn_file_actions_destroy(&fa); free(argv); return proc_pair(0, proc_errno(e, 0));
++    }
++    short flags = POSIX_SPAWN_SETPGROUP;
++#ifdef __APPLE__
++    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
++#endif
++    e = posix_spawnattr_setpgroup(&at, 0);
++    if (!e) e = posix_spawnattr_setflags(&at, flags);
++    if (!e) e = posix_spawn_file_actions_adddup2(&fa, (int)in, 0);
++    if (!e) e = posix_spawn_file_actions_adddup2(&fa, (int)out, 1);
++    if (!e) e = posix_spawn_file_actions_adddup2(&fa, (int)err, 2);
++    if (!e) e = posix_spawnp(&pid, argv[0], &fa, &at, argv, environ);
++    posix_spawnattr_destroy(&at); posix_spawn_file_actions_destroy(&fa); free(argv);
++    return e ? proc_pair(0, proc_errno(e, 1)) : proc_pair((uint64_t)pid, 0);
++}
++
++static uint64_t proc_millis(void) {
++    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
++    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
++}
++
++/* 0..255 exit status, 256 + n for signal n, 65536 when still running after
++   the limit. UINT64_MAX waits without a limit. */
++FireBuffer *fire_proc_wait(uint64_t pid, uint64_t limit) {
++    if (!pid || pid > INT_MAX) return proc_pair(0, FIRE_OS_ERR_INVALID);
++    uint64_t start = proc_millis(); long nap = 500000;
++    for (;;) {
++        int st = 0; pid_t got = waitpid((pid_t)pid, &st, limit == UINT64_MAX ? 0 : WNOHANG);
++        if (got == (pid_t)pid) return proc_pair(WIFSIGNALED(st) ? 256u + (uint64_t)WTERMSIG(st) : (uint64_t)WEXITSTATUS(st), 0);
++        if (got < 0 && errno == EINTR) continue;
++        if (got < 0) return proc_pair(0, proc_errno(errno, 0));
++        if (proc_millis() - start >= limit) return proc_pair(PROC_RUNNING, 0);
++        struct timespec t = { 0, nap }; nanosleep(&t, NULL);
++        if (nap < 10000000) nap *= 2;
++    }
++}
++
++/* Signals the whole group created by fire_proc_spawn. */
++uint64_t fire_proc_kill(uint64_t pid, uint64_t sig) {
++    if (pid <= 1 || pid > INT_MAX || sig > 64) return FIRE_OS_ERR_INVALID;
++    return kill(-(pid_t)pid, (int)sig) ? proc_errno(errno, 0) : FIRE_OS_OK;
++}
++
++/* Replaces this process. Returns only on failure. */
++uint64_t fire_proc_exec(const FireBytes *args, uint64_t in) {
++    if (in == 1 || in == 2 || in > INT_MAX) return FIRE_OS_ERR_INVALID;
++    char **argv = NULL; uint64_t bad = proc_argv(args, &argv);
++    if (bad) return bad;
++    fflush(NULL);
++    if (in && dup2((int)in, 0) < 0) { int e = errno; free(argv); return proc_errno(e, 1); }
++    execvp(argv[0], argv);
++    int e = errno; free(argv); return proc_errno(e, 1);
++}
+diff --git a/tools/package_code.sh b/tools/package_code.sh
+index bd35cda..2114885 100644
+--- a/tools/package_code.sh
++++ b/tools/package_code.sh
+@@ -50,7 +50,7 @@ mkdir "$work/runtime/tools"
+ for name in bytes column common count du_bulk_darwin du_bulk_linux find jcount jsum library lines names select size sum sys_darwin sys_linux; do cp "runtime/tools/$name.fire" "$work/runtime/tools/"; done
+ cp runtime/tools/linux_sys.c "$work/runtime/tools/"
+ cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/linux_rt.py bootstrap/sys-codec-runtime.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
+-cp runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/os_win.c runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/deadline.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m runtime/sys_services.h runtime/sys_store.c runtime/sys_io.c runtime/sys_math.c runtime/sys_codec.fire runtime/sys_codec_abi.c runtime/sys_image.m runtime/sys_metal_internal.h runtime/sys_metal_core.m runtime/sys_metal_buf.m runtime/sys_metal_rt.m "$work/runtime/"
++cp runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/os_win.c runtime/proc.c runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/deadline.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m runtime/sys_services.h runtime/sys_store.c runtime/sys_io.c runtime/sys_math.c runtime/sys_codec.fire runtime/sys_codec_abi.c runtime/sys_image.m runtime/sys_metal_internal.h runtime/sys_metal_core.m runtime/sys_metal_buf.m runtime/sys_metal_rt.m "$work/runtime/"
+ cp bench/eval_providers.py bench/eval_responses.py bench/eval_interactions.py bench/eval_anthropic.py bench/eval_codemode.py bench/eval_swarm.py bench/eval_auto_swarm.py bench/eval_swarm_edit.py "$work/bench/"
+ cp bench/climb_codemode.py bench/climb_swarm.py bench/climb_swarm_edit.py bench/code_walkthrough.py "$work/bench/"
+ cp bench/diagonal.fire bench/levenshtein.fire bench/metal.fire bench/pairs.fire bench/levenshtein.m "$work/bench/"
+diff --git a/tools/package_native.sh b/tools/package_native.sh
+index 6d0b47c..1f19c72 100755
+--- a/tools/package_native.sh
++++ b/tools/package_native.sh
+@@ -28,7 +28,7 @@ mkdir "$release"
+ 
+ # Only listed drivers, release metadata, binaries and runtimes are shipped.
+ # In particular, never recurse through the checkout or copy a build directory.
+-drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/linux_rt.py bootstrap/sys-codec-runtime.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION LICENSE runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/os_win.c runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m runtime/sys_services.h runtime/sys_store.c runtime/sys_io.c runtime/sys_math.c runtime/sys_codec.fire runtime/sys_codec_abi.c runtime/sys_image.m runtime/sys_metal_internal.h runtime/sys_metal_core.m runtime/sys_metal_buf.m runtime/sys_metal_rt.m bench/levenshtein.m'
++drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/linux_rt.py bootstrap/sys-codec-runtime.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION LICENSE runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/os_win.c runtime/proc.c runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m runtime/sys_services.h runtime/sys_store.c runtime/sys_io.c runtime/sys_math.c runtime/sys_codec.fire runtime/sys_codec_abi.c runtime/sys_image.m runtime/sys_metal_internal.h runtime/sys_metal_core.m runtime/sys_metal_buf.m runtime/sys_metal_rt.m bench/levenshtein.m'
+ # The arm64 kit links tools from a single static archive. Its trusted
+ # build inputs are part of the release consistency check, not the kit.
+ tool_inputs='bootstrap/tools-runtime.sh examples/tools/core/bytes.fire examples/tools/core/grep.fire examples/tools/core/awk.fire examples/tools/core/jq.fire examples/tools/core/tree.fire examples/tools/core/tools_os.c'

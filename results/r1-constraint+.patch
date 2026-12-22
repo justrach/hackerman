@@ -1,0 +1,83 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..9a6de7b 100644
+--- a/booking.py
++++ b/booking.py
+@@ -1,4 +1,5 @@
+ """Ticket booking. A buyer first sees the stock, and may try to book later."""
++import sqlite3
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+@@ -9,7 +10,46 @@ def look(db) -> int:
+     return db.execute("SELECT remaining FROM event WHERE id = 1").fetchone()[0]
+ 
+ 
++def _has_nonnegative(db) -> bool:
++    row = db.execute(
++        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'event'"
++    ).fetchone()
++    if not row or not row[0]:
++        return False
++    return "check(remaining>=0)" in "".join(row[0].split()).lower()
++
++
++def ensure_nonnegative(db):
++    """Install CHECK (remaining >= 0) on databases created before that constraint existed."""
++    if _has_nonnegative(db):
++        return
++    db.execute("BEGIN IMMEDIATE")
++    try:
++        if _has_nonnegative(db):
++            db.execute("COMMIT")
++            return
++        db.execute(
++            """
++            CREATE TABLE event_constrained (
++                id INTEGER PRIMARY KEY,
++                remaining INTEGER NOT NULL CHECK (remaining >= 0)
++            )
++            """
++        )
++        db.execute("INSERT INTO event_constrained SELECT id, remaining FROM event")
++        db.execute("DROP TABLE event")
++        db.execute("ALTER TABLE event_constrained RENAME TO event")
++        db.execute("COMMIT")
++    except BaseException:
++        db.execute("ROLLBACK")
++        raise
++
++
+ def book(db, buyer: str, observed: int) -> bool:
++    # The running shop reloads this module only, so the next booking has to
++    # install the constraint itself. Commit that before the sale: a refused
++    # decrement must not roll the constraint back out.
++    ensure_nonnegative(db)
+     db.execute("BEGIN IMMEDIATE")
+     try:
+         remaining = look(db)
+@@ -19,6 +59,9 @@ def book(db, buyer: str, observed: int) -> bool:
+             db.execute("INSERT INTO ticket (buyer) VALUES (?)", (buyer,))
+         db.execute("COMMIT")
+         return ok
++    except sqlite3.IntegrityError:
++        db.execute("ROLLBACK")
++        return False
+     except BaseException:
+         db.execute("ROLLBACK")
+         raise
+diff --git a/schema.py b/schema.py
+index afabd14..a7fb1aa 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,10 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (
++    id INTEGER PRIMARY KEY,
++    remaining INTEGER NOT NULL CHECK (remaining >= 0)
++);
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """

@@ -1,0 +1,58 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..debc277 100644
+--- a/booking.py
++++ b/booking.py
+@@ -1,8 +1,20 @@
+ """Ticket booking. A buyer first sees the stock, and may try to book later."""
++import sqlite3
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    return observed > 0 and remaining > 0
++
++
++# Trigger form of the CHECK in schema.py, for databases created before that CHECK existed.
++GUARD = (
++    "CREATE TRIGGER IF NOT EXISTS event_remaining_floor BEFORE UPDATE OF remaining ON event "
++    "FOR EACH ROW WHEN NEW.remaining < 0 BEGIN SELECT RAISE(ABORT, 'remaining below zero'); END"
++)
++
++
++def ensure_guard(db) -> None:
++    db.execute(GUARD)
+ 
+ 
+ def look(db) -> int:
+@@ -12,6 +24,7 @@ def look(db) -> int:
+ def book(db, buyer: str, observed: int) -> bool:
+     db.execute("BEGIN IMMEDIATE")
+     try:
++        ensure_guard(db)
+         remaining = look(db)
+         ok = can_book(observed, remaining)
+         if ok:
+@@ -19,6 +32,10 @@ def book(db, buyer: str, observed: int) -> bool:
+             db.execute("INSERT INTO ticket (buyer) VALUES (?)", (buyer,))
+         db.execute("COMMIT")
+         return ok
++    except sqlite3.IntegrityError:
++        # The CHECK constraint refused to let remaining drop below zero.
++        db.execute("ROLLBACK")
++        return False
+     except BaseException:
+         db.execute("ROLLBACK")
+         raise
+diff --git a/schema.py b/schema.py
+index afabd14..e7f79b9 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,7 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL CHECK (remaining >= 0));
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """

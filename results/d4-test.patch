@@ -1,0 +1,129 @@
+diff --git a/crates/rpc/src/device_room.rs b/crates/rpc/src/device_room.rs
+index bd075e7..75e235f 100644
+--- a/crates/rpc/src/device_room.rs
++++ b/crates/rpc/src/device_room.rs
+@@ -441,6 +441,11 @@ struct VirtualConn {
+     in_tx: mpsc::Sender<String>,
+ }
+ 
++/// How long one client's reply may wait for room on the host's relay socket before that
++/// client is disconnected. The wait lives in the client's own pump task; dispatch never
++/// waits on it, so a stuck client cannot hold up any other client.
++const CLIENT_BEHIND_DEADLINE: Duration = Duration::from_secs(10);
++
+ fn make_virtual_conn(
+     service: Arc<dyn RpcService>,
+     conn_id: String,
+@@ -454,8 +459,22 @@ fn make_virtual_conn(
+             let header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND).with_to(conn_id.clone());
+             match encode_device_frame(&header, text.as_bytes()) {
+                 Ok(frame) => {
+-                    if host_out.send(frame).await.is_err() {
+-                        break; // relay socket gone
++                    match tokio::time::timeout(CLIENT_BEHIND_DEADLINE, host_out.send(frame)).await {
++                        Ok(Ok(())) => {}
++                        Ok(Err(_)) => break, // relay socket gone
++                        Err(_) => {
++                            // Too far behind: no room for this client's reply for the whole
++                            // deadline. Tell the client it is gone so its waiting calls fail
++                            // and it can reconnect; dropping `srv_out_rx` ends its requests.
++                            tracing::warn!(conn = %conn_id, "device-room: client too far behind; disconnecting it");
++                            let gone = DeviceFrameHeader::new(RELAY_KIND, RELAY_KIND)
++                                .with_to(conn_id.clone());
++                            let payload = serde_json::json!({ "error": CLIENT_GONE }).to_string();
++                            if let Ok(bytes) = encode_device_frame(&gone, payload.as_bytes()) {
++                                let _ = host_out.send(bytes).await;
++                            }
++                            break;
++                        }
+                     }
+                 }
+                 Err(err) => tracing::error!(error = %err, "device-room: frame encode failed"),
+@@ -540,7 +559,11 @@ async fn handle_host_frame(
+             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
+             match encode_device_frame(&reply, &payload) {
+                 Ok(frame) => {
+-                    let _ = out_tx.send(frame).await;
++                    // Never wait on the relay socket here: one stuck client must not stop
++                    // every other client's liveness echo. A dropped echo just goes unanswered.
++                    if out_tx.try_send(frame).is_err() {
++                        tracing::debug!("device-room: relay socket full; echo dropped");
++                    }
+                 }
+                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
+             }
+@@ -564,7 +587,10 @@ async fn handle_host_frame(
+                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
+                         &payload,
+                     ) {
+-                        let _ = out_tx.send(frame).await;
++                        // Non-blocking, as for echoes: the relay socket may be backed up.
++                        if out_tx.try_send(frame).is_err() {
++                            tracing::debug!("device-room: relay socket full; nudge ack dropped");
++                        }
+                     }
+                 }
+             }
+@@ -1151,6 +1177,62 @@ mod tests {
+         assert!(!received.is_empty());
+     }
+ 
++    struct NeverDraining;
++
++    #[async_trait]
++    impl RpcService for NeverDraining {
++        async fn handle(
++            &self,
++            _method: &str,
++            _params: serde_json::Value,
++        ) -> Result<crate::RpcReply, RpcError> {
++            Ok(crate::RpcReply::Value(serde_json::json!({})))
++        }
++    }
++
++    fn inbound_from(from: &str, kind: &str, body: &[u8]) -> Vec<u8> {
++        let mut header = DeviceFrameHeader::new("s", kind);
++        header.from = Some(from.to_string());
++        encode_device_frame(&header, body).unwrap()
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn backed_up_client_neither_stalls_nor_strands_other_clients() {
++        let service: Arc<dyn RpcService> = Arc::new(NeverDraining);
++        let on_nudge: NudgeHandler = Arc::new(|_| true);
++        let mut conns: HashMap<String, VirtualConn> = HashMap::new();
++        // The socket to the relay stops draining: every outbound frame queues up.
++        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
++        for id in 0..400 {
++            let body = format!(r#"{{"id":{id},"method":"ping","params":{{}}}}"#);
++            let frame = inbound_from("stuck", RPC_KIND, body.as_bytes());
++            handle_host_frame(&frame, &mut conns, &service, &out_tx, &on_nudge).await;
++        }
++        tokio::time::sleep(Duration::from_secs(1)).await;
++        // A healthy client's liveness echo must not wait behind the stuck client's replies.
++        let echo = inbound_from("healthy", ECHO_KIND, &[]);
++        tokio::time::timeout(
++            Duration::from_secs(1),
++            handle_host_frame(&echo, &mut conns, &service, &out_tx, &on_nudge),
++        )
++        .await
++        .expect("a backed-up client stalled the host dispatch loop");
++        // Once the stuck client stays behind, it is told it is gone so its calls fail fast.
++        tokio::time::sleep(Duration::from_secs(30)).await;
++        let code = tokio::time::timeout(Duration::from_secs(60), async {
++            loop {
++                let bytes = out_rx.recv().await.expect("host socket closed");
++                let (header, payload) = decode_device_frame(&bytes).unwrap();
++                if header.k == RELAY_KIND && header.to.as_deref() == Some("stuck") {
++                    return relay_error_code(&payload);
++                }
++            }
++        })
++        .await
++        .expect("the stuck client was never told it was disconnected");
++        assert_eq!(code.as_deref(), Some(CLIENT_GONE));
++    }
++
+     use super::*;
+ 
+     fn header(s: &str, k: &str) -> DeviceFrameHeader {

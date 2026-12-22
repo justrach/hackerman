@@ -1,0 +1,647 @@
+-- fork-bridge: runs one CodeGraff chat against one machine.
+--
+--   GRAFF_EXECUTABLE=/abs/fork-bridge     nanoharness launches this as graff
+--   fork-bridge bind CWD local DIR        a directory stands in for a machine
+--   fork-bridge bind CWD vx MACHINE DIR   a Virtax machine, through `vx`
+--   fork-bridge export CWD                copy the machine's patch into CWD
+--
+-- A chat whose working directory is bound gets no host tools: graff runs with
+-- --no-local-tools, every configured MCP server is off, and the ACP stream is
+-- rewritten so the only server it names is this program's --mcp mode.
+
+-- === Bytes ===
+
+partial def none() : u64 := 18446744073709551615
+
+partial def at(b: Bytes, p: u64) : u64 := if p < byteLen(b) then byteGet(b, p) else 256
+
+partial def push(o: ByteBuf, c: u64) : ByteBuf :=
+  if byteBufLen(o) < 17592186044416 then byteBufPush(o, c) else o
+
+partial def add(o: ByteBuf, s: Bytes) : ByteBuf :=
+  let n := byteBufLen(o);
+  let m := byteLen(s);
+  if n <= 17592186044416 && m <= 17592186044416 - n then byteBufAppend(o, s) else o
+
+partial def addSpan(o: ByteBuf, s: Bytes, lo: u64, hi: u64) : ByteBuf :=
+  let n := byteBufLen(o);
+  let m := byteLen(s);
+  if lo >= hi || hi > m || n > 8796093022208 || hi - lo > 8796093022208 then o else
+  let g := byteBufGrow(o, n + (hi - lo));
+  if byteBufLen(g) >= n + (hi - lo) then byteBufCopy(g, n, s, lo, hi - lo) else g
+
+partial def addNum(o: ByteBuf, n: u64) : ByteBuf :=
+  let p := if n >= 10 then addNum(o, n / 10) else o;
+  push(p, 48 + n % 10)
+
+-- One argv entry: the text and its terminating NUL.
+partial def word(o: ByteBuf, s: Bytes) : ByteBuf := let p := add(o, s); push(p, 0)
+
+partial def find(b: Bytes, p: u64, c: u64) : u64 :=
+  if p >= byteLen(b) then byteLen(b) else
+  if byteGet(b, p) = c then p else find(b, p + 1, c)
+
+partial def eqFrom(a: Bytes, p: u64, b: Bytes, i: u64) : bool :=
+  if i >= byteLen(b) then true else
+  if p >= byteLen(a) then false else
+  if byteGet(a, p) != byteGet(b, i) then false else eqFrom(a, p + 1, b, i + 1)
+
+partial def eq(a: Bytes, b: Bytes) : bool := byteLen(a) = byteLen(b) && eqFrom(a, 0, b, 0)
+
+partial def num(b: Bytes, p: u64, acc: u64) : u64 :=
+  let c := at(b, p);
+  if c < 48 || c > 57 || acc > 1000000000 || p >= byteLen(b) then acc else num(b, p + 1, acc * 10 + (c - 48))
+
+-- === JSON, read in place ===
+
+partial def ws(b: Bytes, p: u64) : u64 :=
+  if p >= byteLen(b) then p else
+  let c := byteGet(b, p);
+  if c = 32 || c = 9 || c = 10 || c = 13 then ws(b, p + 1) else p
+
+-- p is just inside a string; the result is just past its closing quote.
+partial def strEnd(b: Bytes, p: u64) : u64 :=
+  if p >= byteLen(b) then none() else
+  let c := byteGet(b, p);
+  if c = 34 then p + 1 else
+  if c != 92 then strEnd(b, p + 1) else
+  if p + 1 >= byteLen(b) then none() else strEnd(b, p + 2)
+
+partial def nestEnd(b: Bytes, p: u64, depth: u64) : u64 :=
+  if p >= byteLen(b) || depth > 1000 then none() else
+  let c := byteGet(b, p);
+  if c = 34 then nestEnd(b, strEnd(b, p + 1), depth) else
+  if c = 123 || c = 91 then nestEnd(b, p + 1, depth + 1) else
+  if c != 125 && c != 93 then nestEnd(b, p + 1, depth) else
+  if depth <= 1 then p + 1 else nestEnd(b, p + 1, depth - 1)
+
+partial def scalarEnd(b: Bytes, p: u64) : u64 :=
+  if p >= byteLen(b) then p else
+  let c := byteGet(b, p);
+  if c = 44 || c = 125 || c = 93 || c <= 32 then p else scalarEnd(b, p + 1)
+
+partial def valEnd(b: Bytes, p: u64) : u64 :=
+  if p >= byteLen(b) then none() else
+  let c := byteGet(b, p);
+  if c = 34 then strEnd(b, p + 1) else
+  if c = 123 || c = 91 then nestEnd(b, p, 0) else scalarEnd(b, p)
+
+-- p is at a key or at the closing brace. Result: where the value starts.
+partial def member(b: Bytes, p: u64, name: Bytes) : u64 :=
+  if at(b, p) != 34 || p >= byteLen(b) then none() else
+  let e := strEnd(b, p + 1);
+  let colon := ws(b, e);
+  if at(b, colon) != 58 || colon >= byteLen(b) then none() else
+  let v := ws(b, colon + 1);
+  if e > p && e - p = byteLen(name) + 2 && eqFrom(b, p + 1, name, 0) then v else
+  let next := ws(b, valEnd(b, v));
+  if at(b, next) != 44 || next >= byteLen(b) then none() else member(b, ws(b, next + 1), name)
+
+partial def field(b: Bytes, p: u64, name: Bytes) : u64 :=
+  if at(b, p) != 123 || p >= byteLen(b) then none() else member(b, ws(b, p + 1), name)
+
+def hex(c: u64) : u64 ensures result <= 16 :=
+  if c >= 48 && c <= 57 then c - 48 else
+  if c >= 97 && c <= 102 then c - 87 else
+  if c >= 65 && c <= 70 then c - 55 else 16
+
+partial def hex4(b: Bytes, p: u64) : u64 :=
+  if p > 17592186044416 then 65536 else
+  let a := hex(at(b, p)); let c := hex(at(b, p + 1));
+  let d := hex(at(b, p + 2)); let e := hex(at(b, p + 3));
+  if a > 15 || c > 15 || d > 15 || e > 15 then 65536 else a * 4096 + c * 256 + d * 16 + e
+
+partial def utf8(o: ByteBuf, c: u64) : ByteBuf :=
+  if c < 128 then push(o, c) else
+  if c < 2048 then (let a := push(o, 192 + c / 64); push(a, 128 + c % 64)) else
+  if c < 65536 then (let a := push(o, 224 + c / 4096); let d := push(a, 128 + c / 64 % 64); push(d, 128 + c % 64)) else
+  let a := push(o, 240 + c / 262144 % 8); let d := push(a, 128 + c / 4096 % 64);
+  let e := push(d, 128 + c / 64 % 64); push(e, 128 + c % 64)
+
+partial def plainEsc(c: u64) : u64 :=
+  if c = 110 then 10 else if c = 116 then 9 else if c = 114 then 13 else if c = 98 then 8 else if c = 102 then 12 else c
+
+-- p is just inside a string that strEnd accepted.
+partial def unesc(o: ByteBuf, b: Bytes, p: u64) : ByteBuf :=
+  if p >= byteLen(b) || p > 17592186044000 then o else
+  let c := byteGet(b, p);
+  if c = 34 then o else
+  if c != 92 then unesc(push(o, c), b, p + 1) else
+  let k := at(b, p + 1);
+  if k != 117 then unesc(push(o, plainEsc(k)), b, p + 2) else
+  let u := hex4(b, p + 2);
+  if u < 55296 || (u > 57343 && u < 65536) then unesc(utf8(o, u), b, p + 6) else
+  let low := if at(b, p + 6) = 92 && at(b, p + 7) = 117 then hex4(b, p + 8) else 0;
+  if u >= 55296 && u <= 56319 && low >= 56320 && low <= 57343 then
+    unesc(utf8(o, 65536 + (u - 55296) * 1024 + (low - 56320)), b, p + 12)
+  else unesc(utf8(o, 65533), b, p + 6)
+
+partial def text(b: Bytes, p: u64) : ByteBuf :=
+  if at(b, p) = 34 && p < byteLen(b) then unesc(byteBuf(0), b, p + 1) else byteBuf(0)
+
+partial def tail(b: Bytes, p: u64) : bool := let c := at(b, p); c >= 128 && c < 192
+
+-- Length of the valid UTF-8 sequence at p, or 0.
+partial def seq(b: Bytes, p: u64) : u64 :=
+  if p > 17592186044416 then 0 else
+  let c := at(b, p); let d := at(b, p + 1);
+  if c < 128 then 1 else
+  if c >= 194 && c < 224 then (if tail(b, p + 1) then 2 else 0) else
+  if c >= 224 && c < 240 then (
+    if tail(b, p + 1) && tail(b, p + 2) && !(c = 224 && d < 160) && !(c = 237 && d >= 160) then 3 else 0) else
+  if c >= 240 && c < 245 then (
+    if tail(b, p + 1) && tail(b, p + 2) && tail(b, p + 3) && !(c = 240 && d < 144) && !(c = 244 && d >= 144) then 4 else 0) else 0
+
+partial def hexDigit(n: u64) : u64 := if n % 16 < 10 then 48 + n % 16 else 87 + n % 16
+
+-- Command output is arbitrary bytes, so anything that is not UTF-8 becomes U+FFFD.
+partial def esc(o: ByteBuf, b: Bytes, p: u64) : ByteBuf :=
+  if p >= byteLen(b) then o else
+  let c := byteGet(b, p);
+  if c = 34 || c = 92 then (let a := push(o, 92); esc(push(a, c), b, p + 1)) else
+  if c = 10 then esc(add(o, lit("\\n")), b, p + 1) else
+  if c = 9 then esc(add(o, lit("\\t")), b, p + 1) else
+  if c < 32 then (let a := add(o, lit("\\u00")); let d := push(a, 48 + c / 16); esc(push(d, hexDigit(c)), b, p + 1)) else
+  if c < 128 then esc(push(o, c), b, p + 1) else
+  let n := seq(b, p);
+  if n = 0 || n > 4 || p > 17592186044416 then esc(add(o, lit("\\ufffd")), b, p + 1) else
+  esc(addSpan(o, b, p, p + n), b, p + n)
+
+partial def quoted(o: ByteBuf, b: Bytes) : ByteBuf :=
+  let a := push(o, 34); let c := esc(a, b, 0); push(c, 34)
+
+-- === Files, processes ===
+
+partial def readSome(fd: u64, dst: MutBytes) : u64 uses [Io] :=
+  try Io.read(fd, dst) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def shut(fd: u64) : u64 uses [Io] := try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
+
+partial def open(path: Bytes, flags: u64) : u64 uses [Io] :=
+  try Io.open(path, flags, 384)
+  catch Io.Missing then none() catch Io.Denied then none() catch Io.Invalid then none() catch Io.Failure then none()
+
+partial def writeOnce(fd: u64, s: Bytes) : u64 uses [Io] :=
+  try Io.write(fd, s) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def writeFrom(fd: u64, b: ByteBuf, p: u64) : u64 uses [Io] :=
+  if p >= byteBufLen(b) then byteBufDrop(b) else
+  let n := writeOnce(fd, byteBufSlice(b, p, byteBufLen(b)));
+  if n = 0 || n > byteBufLen(b) - p then (let d := byteBufDrop(b); 1) else writeFrom(fd, b, p + n)
+
+-- Appends up to 64 KiB. The length is unchanged at end of file.
+partial def more(fd: u64, b: ByteBuf) : ByteBuf uses [Io] :=
+  let n := byteBufLen(b);
+  if n > 8796093022208 then b else
+  let g := byteBufGrow(b, n + 65536);
+  if byteBufLen(g) < n + 65536 then g else
+  let r := readSome(fd, byteBufMut(g, n, n + 65536));
+  if r <= 65536 && n + r <= byteBufLen(g) then byteBufTrunc(g, n + r) else g
+
+partial def slurp(fd: u64, b: ByteBuf) : ByteBuf uses [Io] :=
+  let n := byteBufLen(b);
+  let g := more(fd, b);
+  if byteBufLen(g) = n || byteBufLen(g) > 67108864 then g else slurp(fd, g)
+
+partial def readFile(path: Bytes) : ByteBuf uses [Io] :=
+  let fd := open(path, 0);
+  if fd = none() then byteBuf(0) else
+  let b := slurp(fd, byteBuf(0));
+  let c := shut(fd); b
+
+partial def complain(s: Bytes) : u64 uses [Io] :=
+  let a := add(byteBuf(0), lit("fork-bridge: ")); let b := add(a, s); let c := push(b, 10);
+  let w := writeFrom(2, c, 0); 2
+
+partial def pipe() : u64 uses [Proc] := try Proc.pipe() catch Io.Invalid then none() catch Io.Failure then none()
+
+partial def spawn(argv: Bytes, i: u64, o: u64, e: u64) : u64 uses [Proc] :=
+  try Proc.spawn(argv, i, o, e)
+  catch Io.Missing then none() catch Io.Denied then none() catch Io.Invalid then none() catch Io.Failure then none()
+
+partial def wait(pid: u64, ms: u64) : u64 uses [Proc] :=
+  try Proc.wait(pid, ms) catch Io.Invalid then 127 catch Io.Failure then 127
+
+partial def signal(pid: u64, n: u64) : u64 uses [Proc] :=
+  try Proc.kill(pid, n) catch Io.Invalid then 1 catch Io.Failure then 1
+
+partial def exec(argv: Bytes, i: u64) : u64 uses [Io, Proc] :=
+  let r := try Proc.exec(argv, i) catch Io.Missing then 1 catch Io.Denied then 1 catch Io.Invalid then 1 catch Io.Failure then 1;
+  let c := complain(lit("could not start the program")); 127
+
+partial def envInto(name: Bytes, dst: MutByteBuf) : u64 uses [Proc] :=
+  try Proc.env(name, dst) catch Io.Missing then 1 catch Io.Denied then 1 catch Io.Invalid then 1 catch Io.Failure then 1
+
+partial def envOr(name: Bytes, other: Bytes) : ByteBuf uses [Proc] :=
+  let v := byteBuf(0);
+  let r := envInto(name, mutBuf(v));
+  if r = 0 && byteBufLen(v) != 0 then v else add(byteBufTrunc(v, 0), other)
+
+partial def sizeOf(fd: u64) : u64 uses [Io] :=
+  let s := statNew();
+  let r := try Io.fstat(fd, mutStat(s)) catch Io.Invalid then 1 catch Io.Failure then 1;
+  if r = 0 then statSize(s) else 0
+
+def least(a: u64, b: u64) : u64 ensures result <= a && result <= b := if a < b then a else b
+
+-- Ends the whole process group, politely first so `vx` can tell its machine.
+partial def stop(pid: u64) : u64 uses [Proc] :=
+  let t := signal(pid, 15);
+  let a := wait(pid, 1000);
+  let k := signal(pid, 9);
+  if a = 65536 then wait(pid, 5000) else a
+
+-- 65536: out of time. 65537: more than 64 MiB of output.
+partial def watch(pid: u64, out: u64, left: u64) : u64 uses [Io, Proc] :=
+  let step := least(left, 100);
+  let st := wait(pid, step);
+  if st != 65536 then (let k := signal(pid, 9); st) else
+  if left <= step then (let k := stop(pid); 65536) else
+  if sizeOf(out) > 67108864 then (let k := stop(pid); 65537) else watch(pid, out, left - step)
+
+-- Small, trusted commands: collects stdout until the program closes it.
+partial def capture(argv: Bytes) : ByteBuf uses [Io, Proc] :=
+  let p := pipe();
+  if p = none() then byteBuf(0) else
+  let r := p % 4294967296; let w := p / 4294967296;
+  let nul := open(lit("/dev/null"), 0);
+  let pid := spawn(argv, if nul = none() then 0 else nul, w, 2);
+  let c := shut(w); let d := shut(nul);
+  let b := slurp(r, byteBuf(0));
+  let e := shut(r);
+  let st := if pid = none() then 1 else wait(pid, none());
+  if st = 0 then b else byteBufTrunc(b, 0)
+
+-- === Machines: "CWD <tab> KIND <tab> TARGET <tab> DIR" lines, last match wins ===
+
+partial def cell(b: Bytes, p: u64, k: u64) : ByteBuf :=
+  let e := find(b, p, 9); let nl := find(b, p, 10);
+  let stopAt := least(e, nl);
+  if k = 0 then addSpan(byteBuf(0), b, p, stopAt) else
+  if e >= nl || e >= byteLen(b) then byteBuf(0) else cell(b, e + 1, k - 1)
+
+partial def lookup(b: Bytes, p: u64, cwd: Bytes, best: u64) : u64 :=
+  if p >= byteLen(b) then best else
+  let nl := find(b, p, 10);
+  let hit := eqFrom(b, p, cwd, 0) && p <= 17592186044416 && byteLen(cwd) <= 17592186044416 && at(b, p + byteLen(cwd)) = 9;
+  if nl >= byteLen(b) then best else lookup(b, nl + 1, cwd, if hit then p else best)
+
+partial def tablePath() : ByteBuf uses [Proc] :=
+  let home := envOr(lit("HOME"), lit("/"));
+  let d := add(home, lit("/.fork-bridge/machines"));
+  envOr(lit("FORK_BRIDGE_MACHINES"), byteBufBytes(d))
+
+partial def bound(cwd: Bytes) : bool uses [Io, Proc] :=
+  let path := tablePath();
+  let t := readFile(byteBufBytes(path));
+  byteLen(cwd) != 0 && lookup(byteBufBytes(t), 0, cwd, none()) != none()
+
+-- Every action is one `/bin/sh -c SCRIPT sh ARG` inside the machine.
+partial def argvFor(row: Bytes, secs: u64, script: Bytes, arg: Bytes) : ByteBuf uses [Proc] :=
+  let kind := cell(row, 0, 1); let target := cell(row, 0, 2); let dir := cell(row, 0, 3);
+  let base := if eq(byteBufBytes(kind), lit("vx")) then (
+    let vx := envOr(lit("FORK_BRIDGE_VX"), lit("vx"));
+    let a := push(vx, 0);
+    let b := add(a, lit("machine\0exec\0--no-terminal\0--input\0--cwd\0"));
+    let c := word(b, byteBufBytes(dir));
+    let d := addNum(add(c, lit("--timeout\0")), secs);
+    let e := add(d, lit("s\0"));
+    add(word(e, byteBufBytes(target)), lit("--\0")))
+  else (
+    let a := add(byteBuf(0), lit("/bin/sh\0-c\0cd \"$1\" && shift && exec \"$@\"\0sh\0"));
+    word(a, byteBufBytes(dir)));
+  let s := add(base, lit("/bin/sh\0-c\0"));
+  let u := word(s, script);
+  word(add(u, lit("sh\0")), arg)
+
+-- === Tools ===
+
+partial def limited(b: Bytes) : ByteBuf :=
+  let n := byteLen(b);
+  if n <= 49152 then add(byteBuf(0), b) else
+  let a := addSpan(byteBuf(0), b, 0, 16384);
+  let c := add(a, lit("\n[... "));
+  let d := addNum(c, n - 49152);
+  let e := add(d, lit(" bytes left out ...]\n"));
+  addSpan(e, b, n - 32768, n)
+
+partial def join(dir: Bytes, name: Bytes) : ByteBuf := let a := add(byteBuf(0), dir); add(a, name)
+
+-- Runs in the machine with stdout in DIR/out and stderr in DIR/err (or both in out).
+partial def inMachine(row: Bytes, tmp: Bytes, script: Bytes, arg: Bytes, input: bool, both: bool, secs: u64) : u64 uses [Io, Proc] :=
+  let op := join(tmp, lit("/out")); let ep := join(tmp, lit("/err")); let ip := join(tmp, lit("/in"));
+  let out := open(byteBufBytes(op), 22);
+  let err := open(byteBufBytes(ep), 22);
+  let i := if input then open(byteBufBytes(ip), 0) else open(lit("/dev/null"), 0);
+  if out = none() || err = none() || i = none() then 127 else
+  let argv := argvFor(row, secs, script, arg);
+  let pid := spawn(byteBufBytes(argv), i, out, if both then 1 else err);
+  let ms := if secs < 100000 then secs * 1000 + 3000 else 100000000;
+  let st := if pid = none() then 127 else watch(pid, out, ms);
+  let a := shut(i); let b := shut(out); let c := shut(err); st
+
+partial def okText(o: ByteBuf, s: Bytes, bad: bool) : ByteBuf :=
+  let a := add(o, lit("{\"content\":[{\"type\":\"text\",\"text\":"));
+  let b := quoted(a, s);
+  add(b, if bad then lit("}],\"isError\":true}") else lit("}],\"isError\":false}"))
+
+partial def verdict(o: ByteBuf, st: u64) : ByteBuf :=
+  if st = 65536 then add(o, lit("\n[stopped: out of time]")) else
+  if st = 65537 then add(o, lit("\n[stopped: more than 64 MiB of output]")) else
+  let a := add(o, if st >= 256 then lit("\n[ended by signal ") else lit("\n[exit "));
+  let b := addNum(a, st % 256);
+  push(b, 93)
+
+partial def failed(o: ByteBuf, tmp: Bytes, st: u64) : ByteBuf uses [Io] :=
+  let ep := join(tmp, lit("/err"));
+  let e := readFile(byteBufBytes(ep));
+  let a := limited(byteBufBytes(e));
+  let b := verdict(a, st);
+  okText(o, byteBufBytes(b), true)
+
+partial def runCommand(o: ByteBuf, row: Bytes, tmp: Bytes, cmd: Bytes, secs: u64) : ByteBuf uses [Io, Proc] :=
+  let st := inMachine(row, tmp, lit("exec /bin/sh -c \"$1\""), cmd, false, true, secs);
+  let op := join(tmp, lit("/out"));
+  let r := readFile(byteBufBytes(op));
+  let a := limited(byteBufBytes(r));
+  let b := verdict(a, st);
+  okText(o, byteBufBytes(b), st >= 65536)
+
+partial def readTool(o: ByteBuf, row: Bytes, tmp: Bytes, path: Bytes) : ByteBuf uses [Io, Proc] :=
+  let st := inMachine(row, tmp, lit("exec cat -- \"$1\""), path, false, false, 60);
+  if st != 0 then failed(o, tmp, st) else
+  let op := join(tmp, lit("/out"));
+  let r := readFile(byteBufBytes(op));
+  if byteBufLen(r) > 262144 then
+    okText(o, lit("The file is larger than 256 KiB. Use run_command with sed -n or rg to read part of it."), true)
+  else okText(o, byteBufBytes(r), false)
+
+partial def store(o: ByteBuf, row: Bytes, tmp: Bytes, path: Bytes, body: ByteBuf) : ByteBuf uses [Io, Proc] :=
+  let ip := join(tmp, lit("/in"));
+  let fd := open(byteBufBytes(ip), 21);
+  let w := writeFrom(fd, body, 0);
+  let c := shut(fd);
+  if w != 0 then okText(o, lit("could not stage the file on the host"), true) else
+  let st := inMachine(row, tmp, lit("mkdir -p -- \"$(dirname -- \"$1\")\" && cat > \"$1\""), path, true, false, 60);
+  if st = 0 then okText(o, lit("ok"), false) else failed(o, tmp, st)
+
+partial def seek(b: Bytes, p: u64, s: Bytes) : u64 :=
+  if p >= byteLen(b) then none() else
+  if eqFrom(b, p, s, 0) then p else seek(b, p + 1, s)
+
+partial def swap(o: ByteBuf, b: Bytes, p: u64, old: Bytes, new: Bytes) : ByteBuf :=
+  let h := seek(b, p, old);
+  if h >= byteLen(b) || byteLen(old) = 0 || byteLen(old) > byteLen(b) - h then addSpan(o, b, p, byteLen(b)) else
+  let a := addSpan(o, b, p, h);
+  swap(add(a, new), b, h + byteLen(old), old, new)
+
+partial def editTool(o: ByteBuf, row: Bytes, tmp: Bytes, path: Bytes, old: Bytes, new: Bytes, all: bool) : ByteBuf uses [Io, Proc] :=
+  if byteLen(old) = 0 then okText(o, lit("old_text must not be empty"), true) else
+  let st := inMachine(row, tmp, lit("exec cat -- \"$1\""), path, false, false, 60);
+  if st != 0 then failed(o, tmp, st) else
+  let op := join(tmp, lit("/out"));
+  let r := readFile(byteBufBytes(op));
+  let h := seek(byteBufBytes(r), 0, old);
+  if h >= byteBufLen(r) then okText(o, lit("old_text was not found; nothing changed"), true) else
+  if !all && seek(byteBufBytes(r), h + 1, old) != none() then
+    okText(o, lit("old_text appears more than once; add context or set replace_all; nothing changed"), true)
+  else store(o, row, tmp, path, swap(byteBuf(0), byteBufBytes(r), 0, old, new))
+
+partial def hasNul(b: Bytes) : bool := find(b, 0, 0) < byteLen(b)
+
+partial def callTool(o: ByteBuf, row: Bytes, tmp: Bytes, b: Bytes, params: u64) : ByteBuf uses [Io, Proc] :=
+  let name := text(b, field(b, params, lit("name")));
+  let n := byteBufBytes(name);
+  let args := field(b, params, lit("arguments"));
+  let isRun := eq(n, lit("run_command"));
+  let first := text(b, field(b, args, if isRun then lit("command") else lit("path")));
+  let f := byteBufBytes(first);
+  if byteLen(f) = 0 || hasNul(f) then
+    okText(o, if isRun then lit("command is required") else lit("path is required"), true) else
+  if isRun then (
+    let t := field(b, args, lit("timeout_seconds"));
+    let s := num(b, t, 0);
+    runCommand(o, row, tmp, f, if s = 0 then 120 else least(s, 1800))) else
+  if eq(n, lit("read_file")) then readTool(o, row, tmp, f) else
+  if eq(n, lit("write_file")) then (
+    let at0 := field(b, args, lit("content"));
+    if at(b, at0) != 34 then okText(o, lit("content is required"), true) else store(o, row, tmp, f, text(b, at0))) else
+  if eq(n, lit("edit_file")) then (
+    let new := field(b, args, lit("new_text"));
+    if at(b, new) != 34 then okText(o, lit("new_text is required"), true) else
+    let old := text(b, field(b, args, lit("old_text")));
+    let nt := text(b, new);
+    editTool(o, row, tmp, f, byteBufBytes(old), byteBufBytes(nt), at(b, field(b, args, lit("replace_all"))) = 116)) else
+  okText(o, lit("unknown tool"), true)
+
+-- === MCP server ===
+
+partial def tools(o: ByteBuf) : ByteBuf := add(o, lit("{\"tools\":[{\"name\":\"run_command\",\"description\":\"Run a shell command in this chat's own machine, from the project directory. Returns combined stdout and stderr and the exit status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"timeout_seconds\":{\"type\":\"integer\",\"description\":\"Default 120, at most 1800\"}},\"required\":[\"command\"]}},{\"name\":\"read_file\",\"description\":\"Read a text file in the machine. Relative paths start at the project directory.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"write_file\",\"description\":\"Create or replace a file in the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}},{\"name\":\"edit_file\",\"description\":\"Replace old_text, which must appear exactly once unless replace_all is true.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}}]}"))
+
+partial def initReply(o: ByteBuf, b: Bytes, params: u64) : ByteBuf :=
+  let v := text(b, field(b, params, lit("protocolVersion")));
+  let a := add(o, lit("{\"protocolVersion\":"));
+  let c := quoted(a, if byteBufLen(v) = 0 then lit("2025-06-18") else byteBufBytes(v));
+  add(c, lit(",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fork-bridge\",\"version\":\"0.1.0\"}}"))
+
+partial def answer(row: Bytes, tmp: Bytes, b: Bytes) : u64 uses [Io, Proc] :=
+  let root := ws(b, 0);
+  let id := field(b, root, lit("id"));
+  let m := text(b, field(b, root, lit("method")));
+  let idEnd := valEnd(b, id);
+  if id = none() || idEnd = none() || byteBufLen(m) = 0 then 0 else
+  let params := field(b, root, lit("params"));
+  let a := add(byteBuf(0), lit("{\"jsonrpc\":\"2.0\",\"id\":"));
+  let h := addSpan(a, b, id, idEnd);
+  let mb := byteBufBytes(m);
+  let known := eq(mb, lit("initialize")) || eq(mb, lit("ping")) || eq(mb, lit("tools/list")) || eq(mb, lit("tools/call"));
+  let r := add(h, if known then lit(",\"result\":") else lit(",\"error\":"));
+  let done := if eq(mb, lit("initialize")) then initReply(r, b, params)
+    else if eq(mb, lit("ping")) then add(r, lit("{}"))
+    else if eq(mb, lit("tools/list")) then tools(r)
+    else if eq(mb, lit("tools/call")) then callTool(r, row, tmp, b, params)
+    else add(r, lit("{\"code\":-32601,\"message\":\"Method not found\"}"));
+  writeFrom(1, add(done, lit("}\n")), 0)
+
+partial def serve(row: Bytes, tmp: Bytes, buf: ByteBuf, from: u64) : u64 uses [Io, Proc] :=
+  let nl := find(byteBufBytes(buf), from, 10);
+  if nl < byteBufLen(buf) then (
+    let w := answer(row, tmp, byteBufSlice(buf, 0, nl));
+    let rest := addSpan(byteBuf(0), byteBufBytes(buf), nl + 1, byteBufLen(buf));
+    let d := byteBufDrop(buf);
+    if w != 0 then byteBufDrop(rest) else serve(row, tmp, rest, 0)) else
+  let n := byteBufLen(buf);
+  let g := more(0, buf);
+  if byteBufLen(g) = n then byteBufDrop(g) else serve(row, tmp, g, n)
+
+partial def rowFor(cwd: Bytes) : ByteBuf uses [Io, Proc] :=
+  let path := tablePath();
+  let t := readFile(byteBufBytes(path));
+  let p := lookup(byteBufBytes(t), 0, cwd, none());
+  if p = none() then byteBuf(0) else addSpan(byteBuf(0), byteBufBytes(t), p, find(byteBufBytes(t), p, 10))
+
+partial def scratch() : ByteBuf uses [Io, Proc] :=
+  let t := envOr(lit("TMPDIR"), lit("/tmp"));
+  let a := add(byteBuf(0), lit("mktemp\0-d\0"));
+  let b := word(add(a, byteBufBytes(t)), lit("/fork-bridge.XXXXXXXX"));
+  let c := capture(byteBufBytes(b));
+  let n := byteBufLen(c);
+  if n > 1 then byteBufTrunc(c, n - 1) else c
+
+partial def cleanup(tmp: Bytes) : u64 uses [Io, Proc] :=
+  let a := word(add(byteBuf(0), lit("rm\0-rf\0--\0")), tmp);
+  let b := capture(byteBufBytes(a)); 0
+
+partial def mcp(cwd: Bytes) : u64 uses [Io, Proc] :=
+  let row := rowFor(cwd);
+  if byteBufLen(row) = 0 then complain(lit("this directory is not bound to a machine")) else
+  let tmp := scratch();
+  if byteBufLen(tmp) = 0 then complain(lit("could not create a temporary directory")) else
+  let s := serve(byteBufBytes(row), byteBufBytes(tmp), byteBuf(0), 0);
+  cleanup(byteBufBytes(tmp))
+
+-- === ACP: session/new and session/load name only this machine's server ===
+
+partial def servers(o: ByteBuf, self: Bytes, cwd: Bytes) : ByteBuf :=
+  let a := add(o, lit("[{\"name\":\"machine\",\"command\":"));
+  let b := quoted(a, self);
+  let c := add(b, lit(",\"args\":[\"--mcp\","));
+  add(quoted(c, cwd), lit("],\"env\":[]}]"))
+
+partial def rewrite(b: Bytes, self: Bytes, cwd: Bytes) : ByteBuf :=
+  let n := byteLen(b);
+  let root := ws(b, 0);
+  let m := text(b, field(b, root, lit("method")));
+  let params := field(b, root, lit("params"));
+  if !eqFrom(byteBufBytes(m), 0, lit("session/"), 0) || at(b, params) != 123 || params >= n then addSpan(byteBuf(0), b, 0, n) else
+  let old := field(b, params, lit("mcpServers"));
+  let opens := eq(byteBufBytes(m), lit("session/new")) || eq(byteBufBytes(m), lit("session/load")) || eq(byteBufBytes(m), lit("session/resume")) || eq(byteBufBytes(m), lit("session/fork"));
+  if old != none() then addSpan(servers(addSpan(byteBuf(0), b, 0, old), self, cwd), b, valEnd(b, old), n) else
+  if !opens then addSpan(byteBuf(0), b, 0, n) else
+  let empty := at(b, ws(b, params + 1)) = 125;
+  let a := add(addSpan(byteBuf(0), b, 0, params + 1), lit("\"mcpServers\":"));
+  let c := servers(a, self, cwd);
+  addSpan(if empty then c else push(c, 44), b, params + 1, n)
+
+partial def filter(self: Bytes, cwd: Bytes, buf: ByteBuf, from: u64) : u64 uses [Io] :=
+  let nl := find(byteBufBytes(buf), from, 10);
+  if nl < byteBufLen(buf) then (
+    let line := rewrite(byteBufSlice(buf, 0, nl), self, cwd);
+    let w := writeFrom(1, push(line, 10), 0);
+    let rest := addSpan(byteBuf(0), byteBufBytes(buf), nl + 1, byteBufLen(buf));
+    let d := byteBufDrop(buf);
+    if w != 0 then byteBufDrop(rest) else filter(self, cwd, rest, 0)) else
+  let n := byteBufLen(buf);
+  let g := more(0, buf);
+  if byteBufLen(g) = n then byteBufDrop(g) else filter(self, cwd, g, n)
+
+-- === Launch ===
+
+partial def restArgs(o: ByteBuf, i: u64) : ByteBuf uses [Cli] :=
+  if i >= Cli.argc() then o else
+  let a := Cli.arg(i);
+  restArgs(word(o, byteBufBytes(a)), i + 1)
+
+partial def isAcp(i: u64) : bool uses [Cli] :=
+  if i >= Cli.argc() then false else
+  let a := Cli.arg(i);
+  if eq(byteBufBytes(a), lit("acp")) then true else isAcp(i + 1)
+
+partial def cwdInto(dst: MutByteBuf) : u64 uses [Io] :=
+  try Io.getcwd(dst) catch Io.Invalid then 1 catch Io.Failure then 1
+
+partial def workdir() : ByteBuf uses [Io] :=
+  let b := byteBuf(0);
+  let r := cwdInto(mutBuf(b));
+  if r = 0 then b else byteBufTrunc(b, 0)
+
+partial def lastSlash(b: Bytes, p: u64, best: u64) : u64 :=
+  if p >= byteLen(b) then best else lastSlash(b, p + 1, if byteGet(b, p) = 47 then p else best)
+
+partial def acp(self: Bytes, cwd: Bytes, graff: Bytes) : u64 uses [Cli, Io, Proc] :=
+  if at(self, 0) != 47 then complain(lit("start this program by its absolute path")) else
+  let off := add(addSpan(byteBuf(0), self, 0, lastSlash(self, 0, 0)), lit("/no-mcp.json"));
+  let conf := readFile(byteBufBytes(off));
+  if !eq(byteBufBytes(conf), lit("{\"mcpServers\":{}}\n")) then complain(lit("no-mcp.json is missing beside the program")) else
+  let p := pipe();
+  if p = none() then complain(lit("could not create a pipe")) else
+  let f := word(add(word(byteBuf(0), self), lit("--filter\0")), cwd);
+  let pid := spawn(byteBufBytes(f), 0, p / 4294967296, 2);
+  if pid = none() then complain(lit("could not start the ACP filter")) else
+  let a := word(add(byteBuf(0), lit("/usr/bin/env\0GRAFF_NO_LOCAL_TOOLS=1\0GRAFF_MCP_CONFIG=")), byteBufBytes(off));
+  let b := restArgs(word(a, graff), 1);
+  let c := add(b, lit("--no-local-tools\0"));
+  exec(byteBufBytes(c), p % 4294967296)
+
+partial def launch(self: Bytes) : u64 uses [Cli, Io, Proc] :=
+  let graff := envOr(lit("FORK_BRIDGE_GRAFF"), lit("graff"));
+  let cwd := workdir();
+  let strict := envOr(lit("FORK_BRIDGE_REQUIRE"), lit(""));
+  let talk := isAcp(1);
+  if talk && bound(byteBufBytes(cwd)) then acp(self, byteBufBytes(cwd), byteBufBytes(graff)) else
+  if talk && byteBufLen(strict) != 0 then complain(lit("this directory is not bound to a machine")) else
+  let a := restArgs(word(byteBuf(0), byteBufBytes(graff)), 1);
+  exec(byteBufBytes(a), 0)
+
+-- === bind, export ===
+
+partial def clean(b: Bytes) : bool :=
+  byteLen(b) != 0 && find(b, 0, 9) = byteLen(b) && find(b, 0, 10) = byteLen(b)
+
+partial def bind(cwd: Bytes, kind: Bytes, target: Bytes, dir: Bytes) : u64 uses [Io, Proc] :=
+  if at(cwd, 0) != 47 || at(dir, 0) != 47 || !clean(cwd) || !clean(target) || !clean(dir) then
+    complain(lit("CWD and DIR must be absolute paths without tabs or newlines")) else
+  let path := tablePath();
+  let mk := addSpan(add(byteBuf(0), lit("mkdir\0-p\0--\0")), byteBufBytes(path), 0, lastSlash(byteBufBytes(path), 0, 0));
+  let mk2 := push(mk, 0);
+  let m := capture(byteBufBytes(mk2));
+  let fd := open(byteBufBytes(path), 37);
+  if fd = none() then complain(lit("could not open the machine table")) else
+  let a := push(add(byteBuf(0), cwd), 9);
+  let b := push(add(a, kind), 9);
+  let c := push(add(b, target), 9);
+  let d := push(add(c, dir), 10);
+  let w := writeFrom(fd, d, 0);
+  let s := shut(fd); w
+
+-- The machine diffs everything, committed or not, against the commit CWD is
+-- on, using a throwaway index. CWD must hold nothing but the last export.
+partial def export(cwd: Bytes) : u64 uses [Io, Proc] :=
+  let row := rowFor(cwd);
+  if byteBufLen(row) = 0 then complain(lit("this directory is not bound to a machine")) else
+  let g := word(add(byteBuf(0), lit("git\0-C\0")), cwd);
+  let g2 := add(g, lit("rev-parse\0HEAD\0"));
+  let head := capture(byteBufBytes(g2));
+  let n := byteBufLen(head);
+  let base := if n > 0 then byteBufTrunc(head, n - 1) else head;
+  if n < 41 then complain(lit("CWD is not a git checkout")) else
+  let tmp := scratch();
+  if byteBufLen(tmp) = 0 then complain(lit("could not create a temporary directory")) else
+  let st := inMachine(byteBufBytes(row), byteBufBytes(tmp), lit("set -e; i=$(mktemp); trap 'rm -f \"$i\"' EXIT; export GIT_INDEX_FILE=\"$i\"; git read-tree \"$1\"; git add -A; git diff --cached --binary --full-index \"$1\""), byteBufBytes(base), false, false, 120);
+  let ep := join(byteBufBytes(tmp), lit("/err"));
+  let e := readFile(byteBufBytes(ep));
+  let shown := if st = 0 then byteBufDrop(e) else writeFrom(2, e, 0);
+  if st != 0 then (let c := cleanup(byteBufBytes(tmp)); complain(lit("the machine could not produce a patch"))) else
+  let a := add(byteBuf(0), lit("/bin/sh\0-c\0set -e; cd \"$1\"; new=$2; old=$(git rev-parse --git-path fork-bridge.patch); undo() { if [ -s \"$old\" ]; then git apply --whitespace=nowarn \"$old\"; fi; }; if [ -s \"$old\" ]; then git apply -R --whitespace=nowarn \"$old\"; fi; if [ -n \"$(git status --porcelain)\" ]; then undo; echo 'CWD has other changes; nothing exported' >&2; exit 1; fi; if [ -s \"$new\" ]; then git apply --whitespace=nowarn \"$new\" || { undo; exit 1; }; fi; cp \"$new\" \"$old\"\0sh\0"));
+  let b := word(a, cwd);
+  let c := word(add(b, byteBufBytes(tmp)), lit("/out"));
+  let pid := spawn(byteBufBytes(c), 0, 1, 2);
+  let r := if pid = none() then 127 else wait(pid, none());
+  let d := cleanup(byteBufBytes(tmp)); r
+
+partial def main() : u64 uses [Cli, Io, Proc] :=
+  if Cli.argc() = 0 then 2 else
+  let self := Cli.arg(0);
+  let s := byteBufBytes(self);
+  if Cli.argc() < 2 then launch(s) else
+  let mode := Cli.arg(1);
+  let m := byteBufBytes(mode);
+  if Cli.argc() = 3 && eq(m, lit("--mcp")) then (let c := Cli.arg(2); mcp(byteBufBytes(c))) else
+  if Cli.argc() = 3 && eq(m, lit("--filter")) then (let c := Cli.arg(2); filter(s, byteBufBytes(c), byteBuf(0), 0)) else
+  if Cli.argc() = 3 && eq(m, lit("export")) then (let c := Cli.arg(2); export(byteBufBytes(c))) else
+  if Cli.argc() >= 5 && eq(m, lit("bind")) then (
+    let c := Cli.arg(2); let k := Cli.arg(3); let t := Cli.arg(4);
+    if Cli.argc() = 5 && eq(byteBufBytes(k), lit("local")) then bind(byteBufBytes(c), byteBufBytes(k), lit("-"), byteBufBytes(t)) else
+    if Cli.argc() != 6 || !eq(byteBufBytes(k), lit("vx")) then complain(lit("usage: bind CWD local DIR | bind CWD vx MACHINE DIR")) else
+    let d := Cli.arg(5);
+    bind(byteBufBytes(c), byteBufBytes(k), byteBufBytes(t), byteBufBytes(d))) else launch(s)

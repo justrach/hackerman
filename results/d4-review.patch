@@ -1,0 +1,206 @@
+diff --git a/crates/rpc/src/device_room.rs b/crates/rpc/src/device_room.rs
+index bd075e7..4747a8b 100644
+--- a/crates/rpc/src/device_room.rs
++++ b/crates/rpc/src/device_room.rs
+@@ -40,6 +40,10 @@ pub const HOST_OFFLINE: &str = "host_offline";
+ pub const HOST_CLOSED: &str = "host_closed";
+ pub const CLIENT_GONE: &str = "client_gone";
+ pub const CLIENT_CLOSED: &str = "client_closed";
++/// Host-initiated drop of one client that fell too far behind (its inbound queue
++/// overflowed). The client treats it like any relay error: in-flight calls fail and
++/// the next call re-dials.
++pub const CLIENT_BEHIND: &str = "client_behind";
+ 
+ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+@@ -539,9 +543,7 @@ async fn handle_host_frame(
+         if let Some(from) = header.from {
+             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
+             match encode_device_frame(&reply, &payload) {
+-                Ok(frame) => {
+-                    let _ = out_tx.send(frame).await;
+-                }
++                Ok(frame) => send_detached(out_tx, frame),
+                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
+             }
+         }
+@@ -564,7 +566,7 @@ async fn handle_host_frame(
+                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
+                         &payload,
+                     ) {
+-                        let _ = out_tx.send(frame).await;
++                        send_detached(out_tx, frame);
+                     }
+                 }
+             }
+@@ -580,13 +582,36 @@ async fn handle_host_frame(
+     };
+     let conn = conns
+         .entry(from.clone())
+-        .or_insert_with(|| make_virtual_conn(service.clone(), from, out_tx.clone()));
++        .or_insert_with(|| make_virtual_conn(service.clone(), from.clone(), out_tx.clone()));
+     let text = String::from_utf8_lossy(&payload).into_owned();
+-    if conn.in_tx.send(text).await.is_err() {
+-        tracing::warn!("device-room: virtual conn dispatch loop gone");
++    // Never wait here: this loop serves every client on the socket, so one client's
++    // full queue must not hold up the others. Overflow means that client is too far
++    // behind; drop only its connection and tell it, so its calls fail and it re-dials.
++    if let Err(err) = conn.in_tx.try_send(text) {
++        let reason = match err {
++            mpsc::error::TrySendError::Full(_) => "client fell too far behind",
++            mpsc::error::TrySendError::Closed(_) => "virtual conn dispatch loop gone",
++        };
++        tracing::warn!(conn = %from, reason, "device-room: disconnecting client conn");
++        conns.remove(&from);
++        let notice = DeviceFrameHeader::new(RELAY_KIND, RELAY_KIND).with_to(from);
++        let body = serde_json::json!({ "error": CLIENT_BEHIND }).to_string();
++        if let Ok(frame) = encode_device_frame(&notice, body.as_bytes()) {
++            send_detached(out_tx, frame);
++        }
+     }
+ }
+ 
++/// Queue a relay frame without parking the caller. The outbound queue is shared FIFO
++/// by every client, so awaiting it from the dispatch loop would let a backed-up relay
++/// stall echoes, nudge acks and other clients' requests alike.
++fn send_detached(out_tx: &mpsc::Sender<Vec<u8>>, frame: Vec<u8>) {
++    let out = out_tx.clone();
++    tokio::spawn(async move {
++        let _ = out.send(frame).await;
++    });
++}
++
+ // ---------------------------------------------------------------------------
+ // Client link
+ // ---------------------------------------------------------------------------
+@@ -1151,6 +1176,130 @@ mod tests {
+         assert!(!received.is_empty());
+     }
+ 
++    struct PingService;
++
++    #[async_trait]
++    impl RpcService for PingService {
++        async fn handle(
++            &self,
++            _method: &str,
++            _params: serde_json::Value,
++        ) -> Result<crate::RpcReply, RpcError> {
++            Ok(crate::RpcReply::Value(serde_json::json!(1)))
++        }
++    }
++
++    /// A frame as the edge stamps it: `from` names the client connection.
++    fn frame_from(kind: &str, from: Option<&str>, payload: &[u8]) -> Vec<u8> {
++        let header = DeviceFrameHeader {
++            s: kind.into(),
++            k: kind.into(),
++            to: None,
++            from: from.map(Into::into),
++        };
++        encode_device_frame(&header, payload).unwrap()
++    }
++
++    fn rpc_from(from: &str) -> Vec<u8> {
++        let body = br#"{"id":1,"method":"Ping","params":{}}"#;
++        frame_from(RPC_KIND, Some(from), body)
++    }
++
++    /// A client whose dispatch queue is already full (its reader is not draining)
++    /// must not park the host's dispatch loop, and must be told it was dropped.
++    #[tokio::test]
++    async fn full_client_queue_disconnects_it_without_stalling_others() {
++        let service: Arc<dyn RpcService> = Arc::new(PingService);
++        let on_nudge: NudgeHandler = Arc::new(|_| true);
++        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
++        let mut conns: HashMap<String, VirtualConn> = HashMap::new();
++        let (slow_tx, _slow_rx) = mpsc::channel::<String>(1);
++        slow_tx.try_send("queued".into()).unwrap();
++        conns.insert("slow".into(), VirtualConn { in_tx: slow_tx });
++
++        tokio::time::timeout(
++            Duration::from_secs(2),
++            handle_host_frame(&rpc_from("slow"), &mut conns, &service, &out_tx, &on_nudge),
++        )
++        .await
++        .expect("a full client queue stalled the host dispatch loop");
++        assert!(!conns.contains_key("slow"), "overflowing client was kept");
++
++        let notice = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
++            .await
++            .expect("the dropped client was never told")
++            .unwrap();
++        let (header, payload) = decode_device_frame(&notice).unwrap();
++        assert_eq!(header.k, RELAY_KIND);
++        assert_eq!(header.to.as_deref(), Some("slow"));
++        assert_eq!(relay_error_code(&payload).as_deref(), Some("client_behind"));
++
++        // Others keep being served, and the dropped client can connect again.
++        for from in ["fast", "slow"] {
++            tokio::time::timeout(
++                Duration::from_secs(2),
++                handle_host_frame(&rpc_from(from), &mut conns, &service, &out_tx, &on_nudge),
++            )
++            .await
++            .expect("host stalled after the eviction");
++        }
++        assert!(conns.contains_key("fast") && conns.contains_key("slow"));
++        let mut replied = std::collections::HashSet::new();
++        while replied.len() < 2 {
++            let bytes = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
++                .await
++                .expect("no RPC reply after reconnect")
++                .unwrap();
++            let (header, _) = decode_device_frame(&bytes).unwrap();
++            if header.k == RPC_KIND {
++                replied.insert(header.to.unwrap_or_default());
++            }
++        }
++        assert!(replied.contains("fast") && replied.contains("slow"));
++    }
++
++    /// A backed-up relay socket (full shared outbound queue) must not stall the
++    /// dispatch loop on echo or nudge acknowledgements.
++    #[tokio::test]
++    async fn full_outbound_queue_does_not_stall_echo_or_nudge_ack() {
++        let service: Arc<dyn RpcService> = Arc::new(PingService);
++        let on_nudge: NudgeHandler = Arc::new(|_| true);
++        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(1);
++        out_tx.try_send(Vec::new()).unwrap();
++        let mut conns: HashMap<String, VirtualConn> = HashMap::new();
++
++        let echo = frame_from(ECHO_KIND, Some("fast"), &[]);
++        tokio::time::timeout(
++            Duration::from_secs(2),
++            handle_host_frame(&echo, &mut conns, &service, &out_tx, &on_nudge),
++        )
++        .await
++        .expect("echo waited on the shared outbound queue");
++
++        let nudge = frame_from(NUDGE_KIND, None, br#"{"chatId":"c","token":"t"}"#);
++        tokio::time::timeout(
++            Duration::from_secs(2),
++            handle_host_frame(&nudge, &mut conns, &service, &out_tx, &on_nudge),
++        )
++        .await
++        .expect("nudge ack waited on the shared outbound queue");
++
++        let mut kinds = Vec::new();
++        for _ in 0..3 {
++            let bytes = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
++                .await
++                .expect("queued frames never drained")
++                .unwrap();
++            kinds.push(
++                decode_device_frame(&bytes)
++                    .map(|(h, _)| h.k)
++                    .unwrap_or_default(),
++            );
++        }
++        assert!(kinds.contains(&ECHO_KIND.to_string()));
++        assert!(kinds.contains(&"nudgeAck".to_string()));
++    }
++
+     use super::*;
+ 
+     fn header(s: &str, k: &str) -> DeviceFrameHeader {

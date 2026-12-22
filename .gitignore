@@ -1,0 +1,11 @@
+config
+.nano/
+.repos/
+attempts/
+bridge/.firelang/
+bridge/fork-bridge
+server/.virtax-state/
+server/virtax-install
+server/cluster.toml
+__pycache__/
+.DS_Store

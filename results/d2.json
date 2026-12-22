@@ -1,0 +1,87 @@
+{
+ "round": "d2",
+ "model": "B",
+ "best": "d2-constraint",
+ "attempts_secs": 32.3,
+ "judges_secs": 17.7,
+ "control": {
+  "checks": {
+   "applies": true,
+   "test_untouched": true,
+   "tests": false,
+   "live_sale": false,
+   "blind": true,
+   "guard_new": false,
+   "guard_live": false
+  },
+  "passed": false,
+  "score": 3,
+  "lines": 0
+ },
+ "attempts": {
+  "d2-plain": {
+   "secs": 16.1,
+   "status": "idle",
+   "passed": true,
+   "score": 5,
+   "lines": 2,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   }
+  },
+  "d2-sql": {
+   "secs": 21.1,
+   "status": "idle",
+   "passed": true,
+   "score": 5,
+   "lines": 13,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   }
+  },
+  "d2-constraint": {
+   "secs": 32.1,
+   "status": "idle",
+   "passed": true,
+   "score": 6,
+   "lines": 9,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   }
+  },
+  "d2-small": {
+   "secs": 17.3,
+   "status": "idle",
+   "passed": true,
+   "score": 5,
+   "lines": 2,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   }
+  }
+ }
+}

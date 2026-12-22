@@ -1,0 +1,553 @@
+diff --git a/crates/rpc/src/device_room.rs b/crates/rpc/src/device_room.rs
+index bd075e7..842e2f4 100644
+--- a/crates/rpc/src/device_room.rs
++++ b/crates/rpc/src/device_room.rs
+@@ -15,14 +15,14 @@
+ //! string-frame connection feeding the existing [`serve_connection`] seam, so every RPC
+ //! handler works through the relay untouched (the port of harness's `device-room-host.ts`).
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet, VecDeque};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+ use std::time::{Duration, Instant};
+ 
+ use async_trait::async_trait;
+ use serde::{Deserialize, Serialize};
+-use tokio::sync::{mpsc, watch};
++use tokio::sync::{mpsc, watch, Notify};
+ use tokio_tungstenite::tungstenite::Message as WsMessage;
+ 
+ use crate::{RpcClient, RpcError, RpcService, serve_connection};
+@@ -430,15 +430,324 @@ fn jitter() -> Duration {
+     Duration::from_millis(u64::from(nanos) % 2_000)
+ }
+ 
++/// Frames one client may have buffered past the live dispatch channel before
++/// they are stuck, not merely busy. A client still draining stays connected
++/// and keeps every frame, in order. Past this cap the client is disconnected
++/// so the shared host loop never waits on them.
++const CLIENT_QUEUE_CAP: usize = 256;
++const CLIENT_BACKLOG_CAP: usize = 1024;
++/// Reply frames queued for one client. High enough that a busy stream still
++/// being written is not cut off; a client this far ahead of what the host can
++/// send is disconnected instead of filling the shared socket queue.
++const CLIENT_OUT_CAP: usize = CLIENT_QUEUE_CAP + CLIENT_BACKLOG_CAP;
++const CONTROL_CAP: usize = 1024;
++/// Relay error sent to a client we dropped for falling behind. Any relay
++/// kind fails their in-flight calls immediately; the code is for logs.
++const CLIENT_STALLED: &str = "client_stalled";
++
++enum Deliver {
++    Queued,
++    Closed,
++    Stuck,
++}
++
++struct Inbound {
++    tx: mpsc::Sender<String>,
++    state: Mutex<InboundState>,
++    pump: Mutex<Option<tokio::task::AbortHandle>>,
++}
++
++struct InboundState {
++    items: VecDeque<String>,
++    pumping: bool,
++}
++
++impl Inbound {
++    fn new(tx: mpsc::Sender<String>) -> Arc<Self> {
++        Arc::new(Self {
++            tx,
++            state: Mutex::new(InboundState {
++                items: VecDeque::new(),
++                pumping: false,
++            }),
++            pump: Mutex::new(None),
++        })
++    }
++
++    /// Hand `item` to the virtual connection without ever waiting on it.
++    fn deliver(self: &Arc<Self>, mut item: String) -> Deliver {
++        let mut state = lock(&self.state);
++        if state.items.is_empty() {
++            match self.tx.try_send(item) {
++                Ok(()) => return Deliver::Queued,
++                Err(mpsc::error::TrySendError::Closed(_)) => return Deliver::Closed,
++                Err(mpsc::error::TrySendError::Full(returned)) => item = returned,
++            }
++        } else if self.tx.is_closed() {
++            return Deliver::Closed;
++        }
++        if state.items.len() >= CLIENT_BACKLOG_CAP {
++            return Deliver::Stuck;
++        }
++        state.items.push_back(item);
++        if !state.pumping {
++            state.pumping = true;
++            let inbound = Arc::clone(self);
++            let task = tokio::spawn(async move { inbound.pump().await });
++            *lock(&self.pump) = Some(task.abort_handle());
++        }
++        Deliver::Queued
++    }
++
++    fn shutdown(&self) {
++        let mut state = lock(&self.state);
++        state.items.clear();
++        state.pumping = false;
++        if let Some(task) = lock(&self.pump).take() {
++            task.abort();
++        }
++    }
++
++    async fn pump(self: Arc<Self>) {
++        loop {
++            let permit = self.tx.reserve().await;
++            let mut state = lock(&self.state);
++            match (permit, state.items.pop_front()) {
++                (Ok(permit), Some(item)) => permit.send(item),
++                (Err(_), _) => {
++                    state.items.clear();
++                    state.pumping = false;
++                    return;
++                }
++                (Ok(_), None) => {
++                    state.pumping = false;
++                    return;
++                }
++            }
++        }
++    }
++}
++
+ /// One per-client virtual connection: `in_tx` feeds the ndjson dispatch loop
+ /// ([`serve_connection`]); its replies are pumped back as `{to: connId}` frames.
+ ///
+ /// Teardown is by channel closure, NOT task abort: dropping `in_tx` ends the dispatch
+ /// loop, which aborts its in-flight request tasks (streams included); their reply senders
+ /// drop and the pump task drains out. Aborting the dispatch loop directly would strand
+-/// the request tasks it spawned.
++/// the request tasks it spawned. Helper pumps are aborted so they release their
++/// sender clones; the serve loop itself is never aborted.
+ struct VirtualConn {
+     in_tx: mpsc::Sender<String>,
++    inbound: Arc<Inbound>,
++    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
++    /// Bumped every time this conn id is attached. A late stall from an older
++    /// reply pump must not disconnect the conn that replaced it.
++    generation: u64,
++}
++
++impl Drop for VirtualConn {
++    fn drop(&mut self) {
++        self.inbound.shutdown();
++        for task in lock(&self.tasks).drain(..) {
++            task.abort();
++        }
++    }
++}
++
++fn virtual_conn_from_sender(in_tx: mpsc::Sender<String>) -> VirtualConn {
++    VirtualConn {
++        inbound: Inbound::new(in_tx.clone()),
++        in_tx,
++        tasks: Mutex::new(Vec::new()),
++        generation: 0,
++    }
++}
++
++struct SessionInner {
++    control: VecDeque<Vec<u8>>,
++    clients: HashMap<String, VecDeque<Vec<u8>>>,
++    turn: VecDeque<String>,
++    /// Conn ids already sent a stalled notice. Cleared on register so a
++    /// reconnect can be disconnected again later.
++    notified: HashSet<String>,
++    generation: HashMap<String, u64>,
++}
++
++/// Per-host-session fan-out. Client replies sit in their own queues; echoes,
++/// nudge acks and disconnect notices skip the line. The shared socket writer
++/// is the only task that waits on the socket, and it never waits on one client.
++struct Session {
++    inner: Mutex<SessionInner>,
++    wake: Notify,
++    gone: mpsc::UnboundedSender<(String, u64)>,
++}
++
++impl Session {
++    fn new(gone: mpsc::UnboundedSender<(String, u64)>) -> Arc<Self> {
++        Arc::new(Self {
++            inner: Mutex::new(SessionInner {
++                control: VecDeque::new(),
++                clients: HashMap::new(),
++                turn: VecDeque::new(),
++                notified: HashSet::new(),
++                generation: HashMap::new(),
++            }),
++            wake: Notify::new(),
++            gone,
++        })
++    }
++
++    fn forget(&self, id: &str) {
++        let mut inner = lock(&self.inner);
++        inner.clients.remove(id);
++        inner.turn.retain(|queued| queued != id);
++        inner.notified.remove(id);
++    }
++
++    fn register(&self, id: &str) -> u64 {
++        let mut inner = lock(&self.inner);
++        inner.notified.remove(id);
++        inner.clients.entry(id.to_string()).or_default();
++        let generation = inner.generation.entry(id.to_string()).or_insert(0);
++        *generation += 1;
++        *generation
++    }
++
++    fn push_control(&self, frame: Vec<u8>) {
++        {
++            let mut inner = lock(&self.inner);
++            if inner.control.len() >= CONTROL_CAP {
++                inner.control.pop_front();
++            }
++            inner.control.push_back(frame);
++        }
++        self.wake.notify_one();
++    }
++
++    fn push_client(&self, id: &str, frame: Vec<u8>) -> Deliver {
++        let queued = {
++            let mut inner = lock(&self.inner);
++            let Some(queue) = inner.clients.get_mut(id) else {
++                return Deliver::Closed;
++            };
++            if queue.len() >= CLIENT_OUT_CAP {
++                return Deliver::Stuck;
++            }
++            let start = queue.is_empty();
++            queue.push_back(frame);
++            if start {
++                inner.turn.push_back(id.to_string());
++            }
++            true
++        };
++        if queued {
++            self.wake.notify_one();
++        }
++        Deliver::Queued
++    }
++
++    /// Drop this client's queued replies and tell them immediately, ahead of
++    /// every other client's data. A stale generation (the conn already
++    /// reconnected) is ignored. A second call for the same generation does
++    /// not enqueue another notice.
++    fn drop_if_current(&self, id: &str, generation: u64) -> bool {
++        let send = {
++            let mut inner = lock(&self.inner);
++            if let Some(current) = inner.generation.get(id).copied() {
++                if current != generation {
++                    return false;
++                }
++            }
++            inner.clients.remove(id);
++            inner.turn.retain(|queued| queued != id);
++            inner.notified.insert(id.to_string())
++        };
++        if send {
++            if let Some(frame) = stalled_frame(id) {
++                self.push_control(frame);
++            } else {
++                self.wake.notify_one();
++            }
++        }
++        true
++    }
++
++    fn pop(&self) -> Option<Vec<u8>> {
++        let mut inner = lock(&self.inner);
++        if let Some(frame) = inner.control.pop_front() {
++            return Some(frame);
++        }
++        while let Some(id) = inner.turn.pop_front() {
++            let Some(queue) = inner.clients.get_mut(&id) else {
++                continue;
++            };
++            if let Some(frame) = queue.pop_front() {
++                if !queue.is_empty() {
++                    inner.turn.push_back(id);
++                }
++                return Some(frame);
++            }
++        }
++        None
++    }
++
++    async fn run(self: Arc<Self>, out_tx: mpsc::Sender<Vec<u8>>) {
++        loop {
++            while let Some(frame) = self.pop() {
++                if out_tx.send(frame).await.is_err() {
++                    return;
++                }
++            }
++            self.wake.notified().await;
++        }
++    }
++}
++
++fn stalled_frame(conn_id: &str) -> Option<Vec<u8>> {
++    let header = DeviceFrameHeader::new(RELAY_KIND, RELAY_KIND).with_to(conn_id);
++    let payload = serde_json::json!({ "error": CLIENT_STALLED }).to_string();
++    encode_device_frame(&header, payload.as_bytes()).ok()
++}
++
++fn sessions() -> &'static Mutex<Vec<(mpsc::WeakSender<Vec<u8>>, Arc<Session>)>> {
++    static SESSIONS: Mutex<Vec<(mpsc::WeakSender<Vec<u8>>, Arc<Session>)>> = Mutex::new(Vec::new());
++    &SESSIONS
++}
++
++fn register_session(tx: &mpsc::Sender<Vec<u8>>, session: Arc<Session>) {
++    let mut sessions = lock(sessions());
++    sessions.retain(|(weak, _)| weak.upgrade().is_some());
++    if sessions
++        .iter()
++        .any(|(weak, _)| weak.upgrade().is_some_and(|live| live.same_channel(tx)))
++    {
++        return;
++    }
++    sessions.push((tx.downgrade(), session));
++}
++
++fn unregister_session(tx: &mpsc::Sender<Vec<u8>>) {
++    let mut sessions = lock(sessions());
++    sessions.retain(|(weak, _)| weak.upgrade().is_some_and(|live| !live.same_channel(tx)));
++}
++
++fn session_for(tx: &mpsc::Sender<Vec<u8>>) -> Option<Arc<Session>> {
++    let sessions = lock(sessions());
++    sessions.iter().find_map(|(weak, session)| {
++        weak.upgrade()
++            .filter(|live| live.same_channel(tx))
++            .map(|_| Arc::clone(session))
++    })
++}
++
++fn enqueue_control(tx: &mpsc::Sender<Vec<u8>>, frame: Vec<u8>) {
++    if let Some(session) = session_for(tx) {
++        session.push_control(frame);
++    } else {
++        // Never wait on the shared socket queue: a full buffer is one
++        // client's data, and this frame is how the others stay alive.
++        let _ = tx.try_send(frame);
++    }
+ }
+ 
+ fn make_virtual_conn(
+@@ -446,23 +755,45 @@ fn make_virtual_conn(
+     conn_id: String,
+     host_out: mpsc::Sender<Vec<u8>>,
+ ) -> VirtualConn {
+-    let (in_tx, in_rx) = mpsc::channel::<String>(256);
+-    let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
++    let (in_tx, in_rx) = mpsc::channel::<String>(CLIENT_QUEUE_CAP);
++    let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(CLIENT_QUEUE_CAP);
+     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
+-    tokio::spawn(async move {
++    let session = session_for(&host_out);
++    let generation = session.as_ref().map(|s| s.register(&conn_id)).unwrap_or(0);
++    let reply = tokio::spawn(async move {
++        let Some(session) = session else {
++            return;
++        };
+         while let Some(text) = srv_out_rx.recv().await {
+             let header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND).with_to(conn_id.clone());
+-            match encode_device_frame(&header, text.as_bytes()) {
+-                Ok(frame) => {
+-                    if host_out.send(frame).await.is_err() {
+-                        break; // relay socket gone
+-                    }
++            let frame = match encode_device_frame(&header, text.as_bytes()) {
++                Ok(frame) => frame,
++                Err(err) => {
++                    tracing::error!(error = %err, "device-room: frame encode failed");
++                    continue;
++                }
++            };
++            match session.push_client(&conn_id, frame) {
++                Deliver::Queued => {}
++                Deliver::Closed => break,
++                Deliver::Stuck => {
++                    tracing::warn!(
++                        conn = %conn_id,
++                        "device-room: client outbound fell behind; disconnecting"
++                    );
++                    // Tell the client now; the dispatch loop drops the virtual
++                    // conn if this generation is still current.
++                    session.drop_if_current(&conn_id, generation);
++                    let _ = session.gone.send((conn_id, generation));
++                    break;
+                 }
+-                Err(err) => tracing::error!(error = %err, "device-room: frame encode failed"),
+             }
+         }
+     });
+-    VirtualConn { in_tx }
++    let mut conn = virtual_conn_from_sender(in_tx);
++    conn.generation = generation;
++    lock(&conn.tasks).push(reply.abort_handle());
++    conn
+ }
+ 
+ /// One relay session: connect as host, serve RPC per client conn, until the socket drops.
+@@ -475,8 +806,13 @@ async fn host_session(
+         .await
+         .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
+     tracing::info!("device-room: host connected");
+-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
++    // One frame ahead of the socket writer, so a disconnect notice or echo is
++    // never queued behind a pile of one client's replies.
++    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(1);
+     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
++    let (gone_tx, mut gone_rx) = mpsc::unbounded_channel::<(String, u64)>();
++    let session = Session::new(gone_tx);
++    register_session(&out_tx, Arc::clone(&session));
+     let transport = harness_sync::socket::pump_with_timing(
+         ws,
+         out_rx,
+@@ -486,21 +822,60 @@ async fn host_session(
+         PING_INTERVAL,
+         SILENCE_LEASE,
+     );
++    let mut writer = tokio::spawn(Arc::clone(&session).run(out_tx.clone()));
+     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
+     let dispatch = async {
+-        while let Some(bytes) = in_rx.recv().await {
+-            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
++        let mut gone_open = true;
++        loop {
++            tokio::select! {
++                biased;
++                id = gone_rx.recv(), if gone_open => {
++                    match id {
++                        Some((id, generation)) => {
++                            let current = conns
++                                .get(&id)
++                                .is_some_and(|conn| conn.generation == generation);
++                            if current {
++                                disconnect_client(&mut conns, &session, &id, generation);
++                            }
++                        }
++                        None => gone_open = false,
++                    }
++                }
++                frame = in_rx.recv() => {
++                    let Some(bytes) = frame else { break };
++                    handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
++                }
++            }
+         }
+     };
+     // Poll the transport even when a virtual RPC connection is backpressured.
+     // Ending either side drops the socket and all per-client dispatch inputs.
++    // The writer is included so a stuck socket ends the session instead of
++    // leaving per-client pumps queued forever.
+     tokio::select! {
+         _ = transport => {},
+         _ = dispatch => {},
++        _ = &mut writer => {},
+     }
++    writer.abort();
++    unregister_session(&out_tx);
+     Ok(())
+ }
+ 
++fn disconnect_client(
++    conns: &mut HashMap<String, VirtualConn>,
++    session: &Session,
++    id: &str,
++    generation: u64,
++) {
++    // Clear queued replies before dropping the conn, so an in-flight pump
++    // cannot refill the shared writer with this client's frames.
++    if session.drop_if_current(id, generation) {
++        conns.remove(id);
++    }
++}
++
+ fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
+     match frame {
+         WsMessage::Binary(bytes) => Some(bytes),
+@@ -528,6 +903,9 @@ async fn handle_host_frame(
+         let code = relay_error_code(&payload).unwrap_or_default();
+         if let Some(conn_id) = header.from.as_deref().or(header.to.as_deref()) {
+             tracing::debug!(conn = %conn_id, %code, "device-room: client conn torn down");
++            if let Some(session) = session_for(out_tx) {
++                session.forget(conn_id);
++            }
+             conns.remove(conn_id);
+         }
+         return;
+@@ -539,9 +917,7 @@ async fn handle_host_frame(
+         if let Some(from) = header.from {
+             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
+             match encode_device_frame(&reply, &payload) {
+-                Ok(frame) => {
+-                    let _ = out_tx.send(frame).await;
+-                }
++                Ok(frame) => enqueue_control(out_tx, frame),
+                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
+             }
+         }
+@@ -564,7 +940,7 @@ async fn handle_host_frame(
+                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
+                         &payload,
+                     ) {
+-                        let _ = out_tx.send(frame).await;
++                        enqueue_control(out_tx, frame);
+                     }
+                 }
+             }
+@@ -578,12 +954,36 @@ async fn handle_host_frame(
+     let Some(from) = header.from else {
+         return;
+     };
+-    let conn = conns
+-        .entry(from.clone())
+-        .or_insert_with(|| make_virtual_conn(service.clone(), from, out_tx.clone()));
+     let text = String::from_utf8_lossy(&payload).into_owned();
+-    if conn.in_tx.send(text).await.is_err() {
+-        tracing::warn!("device-room: virtual conn dispatch loop gone");
++    let status = {
++        let conn = conns
++            .entry(from.clone())
++            .or_insert_with(|| make_virtual_conn(service.clone(), from.clone(), out_tx.clone()));
++        conn.inbound.deliver(text)
++    };
++    match status {
++        Deliver::Queued => {}
++        Deliver::Closed => {
++            tracing::warn!(conn = %from, "device-room: virtual conn dispatch loop gone");
++            if let Some(session) = session_for(out_tx) {
++                session.forget(&from);
++            }
++            conns.remove(&from);
++        }
++        Deliver::Stuck => {
++            // Too far behind to keep sharing the host loop. Tell them now so
++            // waiting calls fail, and drop the conn so a new dial works.
++            tracing::warn!(conn = %from, "device-room: client fell behind; disconnecting");
++            let generation = conns.get(&from).map(|conn| conn.generation).unwrap_or(0);
++            if let Some(session) = session_for(out_tx) {
++                disconnect_client(conns, &session, &from, generation);
++            } else {
++                conns.remove(&from);
++                if let Some(frame) = stalled_frame(&from) {
++                    let _ = out_tx.try_send(frame);
++                }
++            }
++        }
+     }
+ }
+ 

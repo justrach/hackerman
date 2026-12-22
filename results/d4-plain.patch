@@ -1,0 +1,187 @@
+diff --git a/crates/rpc/src/device_room.rs b/crates/rpc/src/device_room.rs
+index bd075e7..26bb6ac 100644
+--- a/crates/rpc/src/device_room.rs
++++ b/crates/rpc/src/device_room.rs
+@@ -40,6 +40,9 @@ pub const HOST_OFFLINE: &str = "host_offline";
+ pub const HOST_CLOSED: &str = "host_closed";
+ pub const CLIENT_GONE: &str = "client_gone";
+ pub const CLIENT_CLOSED: &str = "client_closed";
++/// Host-sent code: this client fell too far behind its replies and was disconnected so
++/// the other clients of the host keep being served. Its link is down; redialing is safe.
++pub const CLIENT_EVICTED: &str = "client_evicted";
+ 
+ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+@@ -508,6 +511,28 @@ fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
+     }
+ }
+ 
++/// Queue a host-originated frame without parking the dispatch loop on the shared outbound
++/// queue: when that queue is saturated, a liveness echo or nudge ack must not freeze every
++/// other client's RPC traffic behind it.
++fn send_detached(out_tx: &mpsc::Sender<Vec<u8>>, frame: Vec<u8>) {
++    let out_tx = out_tx.clone();
++    tokio::spawn(async move {
++        let _ = out_tx.send(frame).await;
++    });
++}
++
++/// Tell an evicted client its link is down (relay frame addressed to its conn), so its
++/// waiting calls fail now and its `LinkCache` redials, instead of waiting out the echo
++/// deadline.
++fn notify_evicted(conn_id: &str, out_tx: &mpsc::Sender<Vec<u8>>) {
++    let payload = serde_json::json!({ "error": CLIENT_EVICTED }).to_string();
++    let header = DeviceFrameHeader::new(RELAY_KIND, RELAY_KIND).with_to(conn_id);
++    match encode_device_frame(&header, payload.as_bytes()) {
++        Ok(frame) => send_detached(out_tx, frame),
++        Err(err) => tracing::error!(error = %err, "device-room: eviction frame encode failed"),
++    }
++}
++
+ async fn handle_host_frame(
+     bytes: &[u8],
+     conns: &mut HashMap<String, VirtualConn>,
+@@ -540,7 +565,7 @@ async fn handle_host_frame(
+             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
+             match encode_device_frame(&reply, &payload) {
+                 Ok(frame) => {
+-                    let _ = out_tx.send(frame).await;
++                    send_detached(out_tx, frame);
+                 }
+                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
+             }
+@@ -564,7 +589,7 @@ async fn handle_host_frame(
+                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
+                         &payload,
+                     ) {
+-                        let _ = out_tx.send(frame).await;
++                        send_detached(out_tx, frame);
+                     }
+                 }
+             }
+@@ -580,10 +605,20 @@ async fn handle_host_frame(
+     };
+     let conn = conns
+         .entry(from.clone())
+-        .or_insert_with(|| make_virtual_conn(service.clone(), from, out_tx.clone()));
++        .or_insert_with(|| make_virtual_conn(service.clone(), from.clone(), out_tx.clone()));
+     let text = String::from_utf8_lossy(&payload).into_owned();
+-    if conn.in_tx.send(text).await.is_err() {
+-        tracing::warn!("device-room: virtual conn dispatch loop gone");
++    match conn.in_tx.try_send(text) {
++        Ok(()) => {}
++        Err(mpsc::error::TrySendError::Full(_)) => {
++            // This client has stopped draining its replies, so its inbox is full. Waiting
++            // here would stall every other client, so cut only this one loose and tell it.
++            tracing::warn!(conn = %from, "device-room: client fell behind — disconnecting it");
++            conns.remove(&from);
++            notify_evicted(&from, out_tx);
++        }
++        Err(mpsc::error::TrySendError::Closed(_)) => {
++            tracing::warn!("device-room: virtual conn dispatch loop gone");
++        }
+     }
+ }
+ 
+@@ -1151,6 +1186,101 @@ mod tests {
+         assert!(!received.is_empty());
+     }
+ 
++    #[tokio::test]
++    async fn client_that_falls_behind_is_cut_loose_without_stalling_others() {
++        use crate::RpcReply;
++        use std::collections::HashMap;
++
++        struct Idle;
++        #[async_trait]
++        impl RpcService for Idle {
++            async fn handle(
++                &self,
++                _method: &str,
++                _params: serde_json::Value,
++            ) -> Result<RpcReply, RpcError> {
++                Err(RpcError::Closed)
++            }
++        }
++
++        fn rpc_from(from: &str) -> Vec<u8> {
++            let header = DeviceFrameHeader {
++                s: "s".into(),
++                k: RPC_KIND.into(),
++                to: None,
++                from: Some(from.into()),
++            };
++            encode_device_frame(&header, b"{}").unwrap()
++        }
++
++        let service: Arc<dyn RpcService> = Arc::new(Idle);
++        let on_nudge: NudgeHandler = Arc::new(|_| false);
++        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
++        let mut conns: HashMap<String, VirtualConn> = HashMap::new();
++
++        // The lagging client: its inbox is full and nothing drains it.
++        let (slow_in, _slow_rx) = mpsc::channel::<String>(1);
++        slow_in.try_send("backlog".to_string()).unwrap();
++        conns.insert("slow".to_string(), VirtualConn { in_tx: slow_in });
++
++        // Its next request must not park the dispatch loop behind it.
++        tokio::time::timeout(
++            Duration::from_secs(2),
++            handle_host_frame(&rpc_from("slow"), &mut conns, &service, &out_tx, &on_nudge),
++        )
++        .await
++        .expect("a full client inbox stalled the host dispatch loop");
++        assert!(
++            !conns.contains_key("slow"),
++            "the lagging client must be evicted"
++        );
++
++        // Another client's liveness echo is still answered.
++        let echo = encode_device_frame(
++            &DeviceFrameHeader {
++                s: ECHO_KIND.into(),
++                k: ECHO_KIND.into(),
++                to: None,
++                from: Some("fast".into()),
++            },
++            b"",
++        )
++        .unwrap();
++        tokio::time::timeout(
++            Duration::from_secs(2),
++            handle_host_frame(&echo, &mut conns, &service, &out_tx, &on_nudge),
++        )
++        .await
++        .expect("echo from another client stalled behind the lagging one");
++
++        // The evicted client is told its link is down; the other client gets its echo.
++        let mut seen = Vec::new();
++        for _ in 0..2 {
++            let bytes = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
++                .await
++                .expect("expected frames never reached the clients")
++                .unwrap();
++            seen.push(decode_device_frame(&bytes).unwrap().0);
++        }
++        assert!(
++            seen.iter()
++                .any(|h| h.k == RELAY_KIND && h.to.as_deref() == Some("slow"))
++        );
++        assert!(
++            seen.iter()
++                .any(|h| h.k == ECHO_KIND && h.to.as_deref() == Some("fast"))
++        );
++
++        // The evicted client can connect again: its next request opens a fresh conn.
++        tokio::time::timeout(
++            Duration::from_secs(2),
++            handle_host_frame(&rpc_from("slow"), &mut conns, &service, &out_tx, &on_nudge),
++        )
++        .await
++        .expect("evicted client could not reconnect");
++        assert!(conns.contains_key("slow"));
++    }
++
+     use super::*;
+ 
+     fn header(s: &str, k: &str) -> DeviceFrameHeader {

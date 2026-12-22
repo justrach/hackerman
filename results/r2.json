@@ -1,0 +1,114 @@
+{
+ "round": "r2",
+ "model": "A",
+ "best": "r2-small",
+ "parent": "r1-plain",
+ "parent_chat_unchanged": true,
+ "attempts_secs": 285.4,
+ "judges_secs": 34.8,
+ "control": {
+  "checks": {
+   "applies": true,
+   "test_untouched": true,
+   "tests": false,
+   "live_sale": false,
+   "blind": true,
+   "guard_new": false,
+   "guard_live": false
+  },
+  "passed": false,
+  "score": 3,
+  "lines": 0
+ },
+ "attempts": {
+  "r1-plain": {
+   "passed": true,
+   "score": 5,
+   "lines": 2,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   }
+  },
+  "r2-open": {
+   "secs": 284.0,
+   "status": "idle",
+   "inherited": 21,
+   "now": 41,
+   "history_kept": true,
+   "only_session": true,
+   "passed": true,
+   "score": 7,
+   "lines": 32,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": true
+   }
+  },
+  "r2-small": {
+   "secs": 216.6,
+   "status": "idle",
+   "inherited": 21,
+   "now": 40,
+   "history_kept": true,
+   "only_session": true,
+   "passed": true,
+   "score": 7,
+   "lines": 9,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": true
+   }
+  },
+  "r2-test": {
+   "secs": 211.5,
+   "status": "idle",
+   "inherited": 21,
+   "now": 43,
+   "history_kept": true,
+   "only_session": true,
+   "passed": true,
+   "score": 7,
+   "lines": 44,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": true
+   }
+  },
+  "r1-constraint+": {
+   "status": "idle",
+   "passed": true,
+   "score": 7,
+   "lines": 48,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": true
+   }
+  }
+ }
+}

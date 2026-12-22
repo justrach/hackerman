@@ -1,0 +1,61 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..93537e6 100644
+--- a/booking.py
++++ b/booking.py
+@@ -1,21 +1,41 @@
+ """Ticket booking. A buyer first sees the stock, and may try to book later."""
++import sqlite3
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    # The buyer must have seen a ticket, and one must still be free now.
++    return observed > 0 and remaining > 0
+ 
+ 
+ def look(db) -> int:
+     return db.execute("SELECT remaining FROM event WHERE id = 1").fetchone()[0]
+ 
+ 
++def ensure_check(db) -> None:
++    # A shop created before the CHECK existed has an event table without it.
++    # Rebuild the table in place, keeping every row, inside the caller's transaction.
++    sql = db.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'event'").fetchone()[0]
++    if "CHECK (remaining >= 0)" in sql:
++        return
++    db.execute("CREATE TABLE event_new (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL CHECK (remaining >= 0))")
++    db.execute("INSERT INTO event_new (id, remaining) SELECT id, remaining FROM event")
++    db.execute("DROP TABLE event")
++    db.execute("ALTER TABLE event_new RENAME TO event")
++
++
+ def book(db, buyer: str, observed: int) -> bool:
+     db.execute("BEGIN IMMEDIATE")
+     try:
++        ensure_check(db)
+         remaining = look(db)
+         ok = can_book(observed, remaining)
+         if ok:
+-            db.execute("UPDATE event SET remaining = remaining - 1 WHERE id = 1")
++            try:
++                # The CHECK (remaining >= 0) constraint refuses a sale past zero.
++                db.execute("UPDATE event SET remaining = remaining - 1 WHERE id = 1")
++            except sqlite3.IntegrityError:
++                ok = False
++        if ok:
+             db.execute("INSERT INTO ticket (buyer) VALUES (?)", (buyer,))
+         db.execute("COMMIT")
+         return ok
+diff --git a/schema.py b/schema.py
+index afabd14..e7f79b9 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,7 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL CHECK (remaining >= 0));
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """

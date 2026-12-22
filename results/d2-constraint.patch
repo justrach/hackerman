@@ -1,0 +1,39 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..bd27d75 100644
+--- a/booking.py
++++ b/booking.py
+@@ -1,8 +1,9 @@
+ """Ticket booking. A buyer first sees the stock, and may try to book later."""
++import sqlite3
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    return observed > 0 and remaining > 0
+ 
+ 
+ def look(db) -> int:
+@@ -19,6 +20,10 @@ def book(db, buyer: str, observed: int) -> bool:
+             db.execute("INSERT INTO ticket (buyer) VALUES (?)", (buyer,))
+         db.execute("COMMIT")
+         return ok
++    except sqlite3.IntegrityError:
++        # The CHECK constraint refused to let remaining drop below zero.
++        db.execute("ROLLBACK")
++        return False
+     except BaseException:
+         db.execute("ROLLBACK")
+         raise
+diff --git a/schema.py b/schema.py
+index afabd14..e7f79b9 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,7 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL CHECK (remaining >= 0));
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """
