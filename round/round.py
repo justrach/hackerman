@@ -31,15 +31,26 @@ def inside(m, script, input=None, check=True):
 def fork(point, name): return sh(H / 'server/fork.sh', point, name).stdout.strip()
 
 
-def judge(point, name, patch, order):
+def remove(m):
+    """For machines nobody needs again: end it at once and take its disks too."""
+    sh('vx', 'machine', 'stop', '--force', m, check=False); sh('vx', 'machine', 'wait', m, 'stopped', check=False)
+    sh('vx', 'machine', 'remove', '--disks', 'all', m, check=False)
+
+
+def room():
+    """Virtax gives running machines no more disk once its pool is about half full, and they hang. Stop well before that."""
+    for n in json.loads(sh('vx', 'node', 'list', '--json').stdout)['members']:
+        if n.get('pool') and n['poolFree'] < 0.6 * n['pool']: sys.exit(f'the Virtax pool on {n.get("name")} is {100 - 100 * n["poolFree"] // n["pool"]}% full: remove old machines and points first')
+
+
+def judge(point, name, patch, order, check=None):
     """Apply the patch to a fork nobody has touched, then check it. Returns {check: passed}."""
     m = fork(point, f'judge-{name}-{order}')
     try:
-        ok = P.check(lambda script, **k: inside(m, script, **k), patch, order)
+        ok = (check or P.check)(lambda script, **k: inside(m, script, **k), patch, order)
         return ok
     finally:
-        sh('vx', 'machine', 'stop', m, check=False); sh('vx', 'machine', 'wait', m, 'stopped', check=False)
-        sh('vx', 'machine', 'remove', '--disks', 'all', m, check=False)
+        remove(m)
 
 
 def judge_all(pool, point, patches):
@@ -122,6 +133,7 @@ def report(rnd, point, infos, patches, judged, **more):
 def main():
     point, rnd = sys.argv[1:3]; ways = P.WAYS[:int(sys.argv[3]) if len(sys.argv) > 3 else len(P.WAYS)]
     if not MODEL: sys.exit('set ROUND_MODEL in config')
+    room()
     OUT.mkdir(exist_ok=True); nano, t0 = Nano(), time.time()
     for way, _ in ways: sh('git', '-C', P.REPO, 'worktree', 'add', '-q', '-b', f'{rnd}-{way}', OUT / f'{rnd}-{way}', 'main')
     with ThreadPoolExecutor(P.AT_ONCE) as pool:

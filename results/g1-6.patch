@@ -1,0 +1,43 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..db4b698 100644
+--- a/booking.py
++++ b/booking.py
+@@ -1,8 +1,16 @@
+ """Ticket booking. A buyer first sees the stock, and may try to book later."""
+ 
+ 
++# Shops created before the CHECK in schema.py lack it; add the same guard as a trigger.
++GUARD = """
++CREATE TRIGGER IF NOT EXISTS event_not_negative BEFORE UPDATE OF remaining ON event
++WHEN NEW.remaining < 0
++BEGIN SELECT RAISE(ABORT, 'event.remaining cannot go below zero'); END
++"""
++
++
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    return observed > 0 and remaining > 0
+ 
+ 
+ def look(db) -> int:
+@@ -10,6 +18,7 @@ def look(db) -> int:
+ 
+ 
+ def book(db, buyer: str, observed: int) -> bool:
++    db.execute(GUARD)
+     db.execute("BEGIN IMMEDIATE")
+     try:
+         remaining = look(db)
+diff --git a/schema.py b/schema.py
+index afabd14..e7f79b9 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,7 +1,7 @@
+ import sqlite3
+ 
+ SCHEMA = """
+-CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
++CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL CHECK (remaining >= 0));
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
+ INSERT INTO event VALUES (1, {stock});
+ """

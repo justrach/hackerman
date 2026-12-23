@@ -15,6 +15,9 @@ Every round is here, including the bad ones. Each has a JSON file, plus a patch 
 | [d5](d5.json) | Shop, with the final prompt | B | 4 of 4 | [d5-constraint](d5-constraint.patch) | |
 | [d6](d6.json) | Second round from `d5-constraint` | B | 2 of 3 | [d6-open](d6-open.patch) | One child never started because of a bug in the runner |
 | [d7](d7.json), [d8](d8.json) | The same round, twice, after fixing that bug | B | 3 of 3 each | [d7-small](d7-small.patch), [d8-small](d8-small.patch) | |
+| [steps](steps.json) | Harder shop, restarted from each step | B | 1 of 8 | [g1-6](g1-6.patch) | [Written up here](../rl/README.md). [g1-1](g1-1.patch) is the failed attempt |
+
+[training.json](training.json) has the before and after scores of the model we trained, and every round of training. [Written up here](../rl/README.md#training-it).
 
 The main README shows d5, d7 and d4. These are a few attempts on one or two bugs, so they are not a comparison of the models.
 

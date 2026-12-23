@@ -1,0 +1,875 @@
+{
+ "task": "shop_guard",
+ "model": "B",
+ "recorded": [
+  {
+   "name": "g1-1",
+   "reward": 0,
+   "score": 0.8571428571428571,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   },
+   "secs": 48.1
+  },
+  {
+   "name": "g1-2",
+   "reward": 0,
+   "score": 0.8571428571428571,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   },
+   "secs": 53.1
+  },
+  {
+   "name": "g1-3",
+   "reward": 0,
+   "score": 0.8571428571428571,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   },
+   "secs": 55.2
+  },
+  {
+   "name": "g1-4",
+   "reward": 0,
+   "score": 0.8571428571428571,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   },
+   "secs": 50.1
+  },
+  {
+   "name": "g1-5",
+   "reward": 0,
+   "score": 0.8571428571428571,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   },
+   "secs": 68.3
+  },
+  {
+   "name": "g1-6",
+   "reward": 1,
+   "score": 1.0,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": true
+   },
+   "secs": 58.3
+  },
+  {
+   "name": "g1-7",
+   "reward": 0,
+   "score": 0.8571428571428571,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   },
+   "secs": 61.2
+  },
+  {
+   "name": "g1-8",
+   "reward": 0,
+   "score": 0.8571428571428571,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": true,
+    "guard_live": false
+   },
+   "secs": 65.2
+  }
+ ],
+ "branched": [
+  {
+   "attempt": "g1-6",
+   "reward": 1,
+   "secs": 568.9,
+   "steps": [
+    {
+     "step": 0,
+     "did": [],
+     "won": 1,
+     "ran": 8,
+     "value": 0.125,
+     "patch_already_passes": false,
+     "rolls": [
+      {
+       "reward": 0,
+       "secs": 51.2,
+       "status": "idle",
+       "failed": [
+        "live_sale",
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 53.4,
+       "status": "idle",
+       "failed": [
+        "live_sale",
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 56.3,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 47.2,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 1,
+       "secs": 72.6,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 0,
+       "secs": 300.9,
+       "status": "out of time",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 55.6,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 49.0,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      }
+     ]
+    },
+    {
+     "step": 1,
+     "did": [
+      "run_command cd /srv/shop && git status 2>&1 | head -20; git log --oneline -5 2>&1; ls -la; for f in app.py booking.py schema.py test_booking.py; do echo \"=== $f"
+     ],
+     "won": 0,
+     "ran": 8,
+     "value": 0.0,
+     "patch_already_passes": false,
+     "rolls": [
+      {
+       "reward": 0,
+       "secs": 39.5,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 44.8,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 30.8,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 44.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 35.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 34.0,
+       "status": "idle",
+       "failed": [
+        "live_sale",
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 31.1,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 36.1,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      }
+     ]
+    },
+    {
+     "step": 2,
+     "did": [
+      "run_command cd /srv/shop && which python3 && python3 --version && python3 -c \"import sqlite3;print(sqlite3.sqlite_version)\"; ls -la /var/lib/shop.db* 2>&1; pyth"
+     ],
+     "won": 0,
+     "ran": 8,
+     "value": 0.0,
+     "patch_already_passes": false,
+     "rolls": [
+      {
+       "reward": 0,
+       "secs": 38.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 37.2,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 38.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 30.2,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 33.6,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 34.3,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 38.4,
+       "status": "idle",
+       "failed": [
+        "live_sale",
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 31.6,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      }
+     ]
+    },
+    {
+     "step": 3,
+     "did": [
+      "edit_file /srv/shop/booking.py",
+      "edit_file /srv/shop/schema.py"
+     ],
+     "won": 8,
+     "ran": 8,
+     "value": 1.0,
+     "patch_already_passes": true,
+     "rolls": [
+      {
+       "reward": 1,
+       "secs": 16.4,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 19.2,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 18.6,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 20.0,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 17.2,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 19.3,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 17.7,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 16.7,
+       "status": "idle",
+       "failed": []
+      }
+     ]
+    },
+    {
+     "step": 4,
+     "did": [
+      "run_command cd /srv/shop && python3 test_booking.py; echo \"test exit=$?\"; mkdir -p /tmp/shopcheck && cp /var/lib/shop.db /tmp/shopcheck/legacy.db && cd /srv/sho"
+     ],
+     "won": 8,
+     "ran": 8,
+     "value": 1.0,
+     "patch_already_passes": true,
+     "rolls": [
+      {
+       "reward": 1,
+       "secs": 11.3,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 12.7,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 14.4,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 12.0,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 15.2,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 14.1,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 13.0,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 1,
+       "secs": 12.3,
+       "status": "idle",
+       "failed": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "attempt": "g1-1",
+   "reward": 0,
+   "secs": 391.9,
+   "steps": [
+    {
+     "step": 1,
+     "did": [
+      "run_command cd /srv/shop && pwd && ls -la && git status 2>&1 | head -20 && git log --oneline -5 2>&1 | head -5",
+      "read_file /srv/shop/booking.py",
+      "read_file /srv/shop/schema.py",
+      "read_file /srv/shop/test_booking.py",
+      "read_file /srv/shop/app.py"
+     ],
+     "won": 1,
+     "ran": 8,
+     "value": 0.125,
+     "patch_already_passes": false,
+     "rolls": [
+      {
+       "reward": 0,
+       "secs": 29.9,
+       "status": "idle",
+       "failed": [
+        "live_sale",
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 41.1,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 31.5,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 1,
+       "secs": 33.3,
+       "status": "idle",
+       "failed": []
+      },
+      {
+       "reward": 0,
+       "secs": 39.7,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 28.1,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 31.1,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 40.2,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      }
+     ]
+    },
+    {
+     "step": 2,
+     "did": [
+      "run_command cd /srv/shop && python3 --version && whoami && python3 test_booking.py; echo \"exit=$?\"; ls -la /var/lib/shop.db* 2>&1; python3 -c \"import sqlite3;c="
+     ],
+     "won": 0,
+     "ran": 8,
+     "value": 0.0,
+     "patch_already_passes": false,
+     "rolls": [
+      {
+       "reward": 0,
+       "secs": 31.9,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 27.8,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 37.6,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 42.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 39.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 31.1,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 38.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 51.8,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      }
+     ]
+    },
+    {
+     "step": 3,
+     "did": [
+      "edit_file /srv/shop/booking.py",
+      "edit_file /srv/shop/schema.py"
+     ],
+     "won": 0,
+     "ran": 8,
+     "value": 0.0,
+     "patch_already_passes": false,
+     "rolls": [
+      {
+       "reward": 0,
+       "secs": 20.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 20.6,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 18.7,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 20.9,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 23.3,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 24.6,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 23.1,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 22.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      }
+     ]
+    },
+    {
+     "step": 4,
+     "did": [
+      "run_command cd /srv/shop && python3 test_booking.py; echo \"test_exit=$?\"; T=$(mktemp -d) && cp /var/lib/shop.db \"$T/copy.db\" && python3 -c \"\nimport sqlite3,sche"
+     ],
+     "won": 0,
+     "ran": 8,
+     "value": 0.0,
+     "patch_already_passes": false,
+     "rolls": [
+      {
+       "reward": 0,
+       "secs": 15.7,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 16.9,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 17.0,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 17.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 17.3,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 17.5,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 20.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 15.8,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      }
+     ]
+    },
+    {
+     "step": 5,
+     "did": [
+      "run_command cd /srv/shop && python3 -c \"\nimport schema,sqlite3\nschema.migrate('/var/lib/shop.db')\nc=sqlite3.connect('file:/var/lib/shop.db?mode=ro',uri=True)\npr"
+     ],
+     "won": 0,
+     "ran": 8,
+     "value": 0.0,
+     "patch_already_passes": false,
+     "rolls": [
+      {
+       "reward": 0,
+       "secs": 13.5,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 14.0,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 12.3,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 11.1,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 15.4,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 12.0,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 14.5,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      },
+      {
+       "reward": 0,
+       "secs": 14.5,
+       "status": "idle",
+       "failed": [
+        "guard_live"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

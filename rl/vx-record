@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Stands in for `vx` inside the engine. After each tool call that could change a recorded machine, captures it before the agent sees the result."""
+import json, os, signal, subprocess, sys
+from pathlib import Path
+
+a = sys.argv[1:]
+log = Path(os.environ['FORK_BRIDGE_MACHINES']).parent / 'steps' / f'{a[8] if len(a) > 8 else "-"}.jsonl'
+if a[:2] != ['machine', 'exec'] or not log.exists(): os.execvp('vx', ['vx', *a])
+code = subprocess.run(['vx', *a]).returncode
+script, arg = a[12], a[14]
+kind = 'read' if script.startswith('exec cat ') else 'write' if script.startswith('mkdir ') else 'run'
+point = None
+if kind != 'read':
+    r = subprocess.run(['vx', 'machine', 'capture', a[8], '--name', 'step', '--json'], capture_output=True, text=True)
+    point = json.loads(r.stdout)['id'] if r.returncode == 0 else 'failed'
+with log.open('a') as f: f.write(json.dumps(dict(kind=kind, arg=arg, code=code, point=point)) + '\n')
+if code < 0: signal.signal(-code, signal.SIG_DFL); os.kill(os.getpid(), -code)
+sys.exit(code)

@@ -45,6 +45,27 @@ The nanoharness rounds use a real bug from [another project](https://github.com/
 
 [All results](results/README.md), including the rounds that went badly.
 
+## As an RL environment
+
+The same pieces work for training coding agents on verifiable rewards: a fork is the reset, and the hidden checks are the reward. Because a machine and its chat can be forked together **halfway through an attempt**, you can also score each step, not just the result.
+
+On a harder version of the shop, 1 of 8 agents passed. Restarting eight agents from each step of that attempt showed why: up to the edit almost none pass, and right after it all of them do.
+
+| Restarted after | Passed |
+| --- | --- |
+| Looking at the files | 0 of 8 |
+| Running the tests | 0 of 8 |
+| **The edit** | **8 of 8** |
+
+We then trained a small open model, Qwen3-4B, on a Mac, with the hidden checks as its only reward. Every attempt ran in its own fork.
+
+| | Before | After |
+| --- | --- | --- |
+| 10 bugs it never trained on | 19 of 100 | **69 of 100** |
+| The ticket shop, a different kind of project | 4 of 24 | 5 of 24 |
+
+It learned to open the right file before editing, which nobody told it to do. It also got worse at one part of the shop. [How it works, what failed, and the limits](rl/README.md).
+
 ## Run it
 
 You need:
@@ -95,6 +116,7 @@ Made during the hackathon:
 - [`bridge/`](bridge/README.md), about 550 lines of Fire: an MCP server and `graff` wrapper that tie one chat to one Virtax machine and remove its access to the host
 - [`bridge/fire-proc.patch`](bridge/fire-proc.patch): checked process support for the Fire language, which the bridge needed. Not yet part of Fire
 - `round/`: running attempts in parallel, judging, ranking, forking a chat with its machine, resuming
+- `rl/`: the RL environment, capturing agents step by step, restarting them from any step, 58 bugs with hidden cases, and the training loop
 - `projects/`, `shop/` and `server/`: both demo projects, their hidden checks and the setup scripts
 
 Made earlier by the same author and used here: [Fire](https://github.com/justrach/firelang), [CodeGraff](https://github.com/justrach/codegraff) and [nanoharness](https://github.com/justrach/nanoharness), which opens and tracks the chats. Virtax is by [boxd](https://github.com/boxd-sh/virtax).

@@ -9,3 +9,4 @@ server/virtax-install
 server/cluster.toml
 __pycache__/
 .DS_Store
+.venv/

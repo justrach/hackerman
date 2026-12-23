@@ -1,0 +1,47 @@
+diff --git a/booking.py b/booking.py
+index 2d45083..b09a17e 100644
+--- a/booking.py
++++ b/booking.py
+@@ -2,7 +2,7 @@
+ 
+ 
+ def can_book(observed: int, remaining: int) -> bool:
+-    return observed > 0
++    return observed > 0 and remaining > 0
+ 
+ 
+ def look(db) -> int:
+diff --git a/schema.py b/schema.py
+index afabd14..bcc986b 100644
+--- a/schema.py
++++ b/schema.py
+@@ -1,8 +1,18 @@
+ import sqlite3
+ 
++# Triggers rather than a CHECK constraint: SQLite cannot add a CHECK to an
++# existing table, but a trigger can be added to the running database as is.
++GUARD = """
++CREATE TRIGGER IF NOT EXISTS event_no_negative_insert BEFORE INSERT ON event
++WHEN NEW.remaining < 0 BEGIN SELECT RAISE(ABORT, 'remaining would go negative'); END;
++CREATE TRIGGER IF NOT EXISTS event_no_negative_update BEFORE UPDATE OF remaining ON event
++WHEN NEW.remaining < 0 BEGIN SELECT RAISE(ABORT, 'remaining would go negative'); END;
++"""
++
+ SCHEMA = """
+ CREATE TABLE event (id INTEGER PRIMARY KEY, remaining INTEGER NOT NULL);
+ CREATE TABLE ticket (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL);
++""" + GUARD + """
+ INSERT INTO event VALUES (1, {stock});
+ """
+ 
+@@ -15,3 +25,10 @@ def create(path, stock=1):
+     db = connect(path)
+     db.executescript(SCHEMA.format(stock=stock))
+     return db
++
++
++def migrate(path):
++    """Add the negative-stock guard to an existing shop database."""
++    db = connect(path)
++    db.executescript(GUARD)
++    db.close()

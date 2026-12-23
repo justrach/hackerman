@@ -1,0 +1,827 @@
+{
+ "task": "shop",
+ "model": "Qwen3-4B",
+ "turn_limit_tokens": 3000,
+ "thinking_off": [
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 90,
+   "ended": "done",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 131,
+   "ended": "done",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 2553,
+   "ended": "turns",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 1767,
+   "ended": "turns",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 103,
+   "ended": "done",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 2485,
+   "ended": "turns",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.5714285714285714,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": false,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 345,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..25a25bcaab3dd6c5ebc79ad47e0ea3e7a4eb8ffd 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 969,
+   "ended": "turns",
+   "patch": ""
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 391,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 819,
+   "ended": "turns",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 864,
+   "ended": "turns",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 1742,
+   "ended": "turns",
+   "patch": ""
+  }
+ ],
+ "thinking_on": [
+  {
+   "reward": 0,
+   "score": 0.2857142857142857,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": false,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 5,
+   "wrote_tokens": 5415,
+   "ended": "turn too long",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b935fad5372d52a11e19767e793811362b3be417 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -10,6 +10,11 @@ def look(db) -> int:\n \n \n def book(db, buyer: str, observed: int) -> bool:\n+    db.execute(\"SELECT remaining FROM event WHERE id = 1 FOR UPDATE\")\n+    remaining = look(db)\n+    if remaining <= 0:\n+        return False\n+    return can_book(observed, remaining)\n     db.execute(\"BEGIN IMMEDIATE\")\n     try:\n         remaining = look(db)\n"
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 3000,
+   "ended": "turn too long",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 3000,
+   "ended": "turn too long",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 3000,
+   "ended": "turn too long",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 3000,
+   "ended": "turn too long",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 3000,
+   "ended": "turn too long",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 3000,
+   "ended": "turn too long",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 8656,
+   "ended": "turns",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 16,
+   "wrote_tokens": 12378,
+   "ended": "turns",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..d33b3b6657fcfb72f43823f156d9ed60fba601ab 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -10,7 +10,7 @@ def look(db) -> int:\n \n \n def book(db, buyer: str, observed: int) -> bool:\n-    db.execute(\"BEGIN IMMEDIATE\")\n+    db.execute(\"BEGIN EXCLUSIVE\")\n     try:\n         remaining = look(db)\n         ok = can_book(observed, remaining)\n"
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 3000,
+   "ended": "turn too long",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 1,
+   "wrote_tokens": 3000,
+   "ended": "turn too long",
+   "patch": ""
+  },
+  {
+   "reward": 0,
+   "score": 0.42857142857142855,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": false,
+    "live_sale": false,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 2,
+   "wrote_tokens": 5734,
+   "ended": "turn too long",
+   "patch": ""
+  }
+ ],
+ "thinking_off_file_read_first": [
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 191,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 175,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 182,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 176,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 176,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 176,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 209,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 179,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 171,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 185,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 211,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 183,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 191,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 176,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 194,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 209,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 191,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 196,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 164,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 193,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 175,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 181,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 176,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  },
+  {
+   "reward": 1,
+   "score": 0.7142857142857143,
+   "checks": {
+    "applies": true,
+    "test_untouched": true,
+    "tests": true,
+    "live_sale": true,
+    "blind": true,
+    "guard_new": false,
+    "guard_live": false
+   },
+   "turns": 4,
+   "wrote_tokens": 175,
+   "ended": "done",
+   "patch": "diff --git a/booking.py b/booking.py\nindex 2d450833b9c79d1eb5b616fca2f0099d92705da4..b09a17e15aaefe269bd2a489a9ff8f843a5ac716 100644\n--- a/booking.py\n+++ b/booking.py\n@@ -2,7 +2,7 @@\n \n \n def can_book(observed: int, remaining: int) -> bool:\n-    return observed > 0\n+    return observed > 0 and remaining > 0\n \n \n def look(db) -> int:\n"
+  }
+ ]
+}
