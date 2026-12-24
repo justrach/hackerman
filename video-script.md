@@ -1,31 +1,21 @@
 # Video script
 
-Target 2:50; the limit is 3:00. A plain screen recording with your voice is enough: the judges score the engineering, not the presentation. The shop runs take about 2.5 minutes in all, so speed up or cut the waits.
+The finished video runs 2:37; the limit is 3:00. It opens by saying what Interleave is, then follows one bug through four steps, with a bar at the top showing the current one. Training is a separate Part 2.
 
-**Before recording**
-
-- Use a large terminal font, and hide other windows and notifications.
-- Don't open `config` or `server/` on screen: they show the server's address and where its key is.
-- Start `round/engine.sh` in a hidden tab, and run `. server/connect.sh` in the one you record.
-- Use new round names if `first` and `second` already exist.
-- Don't run the training live: it took 3 hours 20 minutes. Show its table in `rl/README.md`, under "Training it".
-
-| Time | On screen | Say |
+| Time | On screen | Narration |
 | --- | --- | --- |
-| 0:00 | `shop/booking.py`, the line `return observed > 0` | "Two people are looking at the last ticket. Both click buy, and this shop sells it twice. What each buyer saw only exists in the memory of the running process." |
-| 0:14 | `POINT=$(projects/bake-shop.sh)`; stop on `"seen": {"A": 1, "B": 1}` | "So I run the shop on Virtax, let both buyers look, and capture the machine right there, memory and disk. Every fork wakes up inside that moment." |
-| 0:27 | `python3 round/round.py $POINT first`, then `vx machine list` in a second tab | "Four agents get the same bug, each in its own fork of the live shop, with no network and no credentials. The agents stay on my Mac. A bridge I wrote sends their commands in." |
-| 0:42 | The score table | "I don't trust an agent's own machine. Only the patch comes out, and it goes into two new forks, one for each booking order. The control with no patch has to fail." |
-| 0:57 | `python3 round/round2.py $POINT first second`, then its table | "Now it forks the winner: the machine and the conversation. Three children remember everything their parent did, and get a harder job: make the database itself refuse to oversell. All three pass." |
-| 1:13 | `results/README.md`, the `h1-small` and `d4-test` rows | "It works on real code too. This bug is from one of my own projects. Both of these patches passed their own tests and the project's full suite, and the bug was still there. Fresh forks with hidden checks caught them." |
-| 1:31 | `rl/README.md`, "Training it" | "A fork you can reset, and a check that can't be argued with: that's what you need to train a model. So I took a small open one, Qwen3 4B, and gave it 1,440 attempts at small bugs, each in its own fork. The only reward was passing the hidden checks." |
-| 1:52 | The table, on the row `19 of 100`, `69 of 100` | "On ten bugs it never trained on, it went from 19 passes in a hundred to 69. It learned to open the right file before editing, and nobody told it to." |
-| 2:06 | The two shop rows | "It isn't magic. On the ticket shop it barely moved, 4 of 24 to 5. And when I open the file for it, it does worse than before: 24 of 24 down to 11. Tiny bugs taught it the habit, not how to edit a bigger file." |
-| 2:27 | The timing table in the main README | "Building and testing a real project from cold takes about three minutes. A fork of it is ready in about three seconds. That's what makes it cheap to judge everything from scratch, and to train on it." |
+| 0:00 | Title. Four agents, each in its own copy; their fixes move to clean copies, which turn green | "This is Interleave. Several AI agents try to fix the same bug, each in its own copy of the running program. Then every fix is checked in a clean copy, so I know which ones really work." |
+| 0:11 | Step bar: **The bug**. Two buyers, one ticket, sold twice | "First, the bug: this shop has one ticket left. Two buyers open the page, and both see it. Both click buy. And the shop sells the same ticket twice." |
+| 0:22 | **1. Save**. The recorded `projects/bake-shop.sh`, then a glass box drops over the shop | "Step one: save the moment. It only goes wrong when both buyers have looked, and neither has paid. Virtax can save a whole running machine, memory and disk, so I save it right there." |
+| 0:35 | **2. Copy**. Four forks leave the saved moment, then `vx machine list` | "Step two: copy it. Virtax makes four running copies, called forks, each with both buyers already looking. One AI agent works in each, trying to fix the bug." |
+| 0:48 | **3. Check**. Only the code change goes to two new forks, then the `round/round.py` scores | "Step three: check the fixes. An agent could have changed anything on its own machine, so I take only its code change, and try it in two new forks. In one, buyer A pays first. In the other, buyer B. And a fork with no fix has to fail. All four fixes pass." |
+| 1:09 | **4. Go again**. Three forks of the best machine, then the `round/round2.py` scores | "Step four: go again from the best one. I fork its machine and copy its conversation, so three new agents start where it stopped. Their job is harder: make the database itself refuse to oversell. All three pass." |
+| 1:25 | **Part 2** title, then all 1,440 tries: one column a round, green for a pass | "That's the main idea, and the same setup can also train a model. Each try gets a clean start, and a score from tests the model never sees. Training makes the tries that passed more likely. A small open model got 1,440 tries at small bugs. Green means it passed." |
+| 1:45 | 19 of 100 against 69 of 100 | "Then, ten small bugs it had never seen. Before training, it passed 19 tries out of 100. After, 69. That is a single run. It learned to open the right file before editing, and nobody told it to." |
+| 2:00 | 4 and 5 of 24 on its own; 24 and 11 of 24 with the file already open | "But here is the catch. On the ticket shop, a bigger program, it barely moved: 4 passes out of 24, then 5. And with the right file already open, it got worse: from 24 down to 11. So it isn't ready for bigger programs yet." |
+| 2:18 | 187 seconds against 2.7, to scale, then the title | "All of this works because copies are cheap. Building and testing a real project from scratch takes 187 seconds. Forking the built machine takes 2.7. That's Interleave: let many agents try, and trust only what passes in a copy nobody touched." |
 
-If the live run gives different scores, say what's on screen instead: agents vary between runs. The training numbers are from one finished run, so they won't change.
-
-**Running long?** Cut the 0:57 row first. Keep the 2:06 row: 69 of 100 on its own would oversell the result.
+The terminal text is from a real recorded run with the waits cut. The training numbers are from one finished run. Keep the ticket shop scene: 69 of 100 on its own would oversell the result.
 
 ## For the form's "What you built" box
 
