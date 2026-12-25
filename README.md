@@ -1,8 +1,10 @@
 # Interleave
 
-Several coding agents try the same fix at once. Each one works in its own Virtax fork of the **running** project: same memory, same database, same half-finished requests. Every patch is then judged in forks no agent has touched, and the best attempt's machine and conversation can be forked again for another round.
+Several coding agents tackle the same bug at once. Each one works in its own Virtax fork of the **running** project, with the same memory, database and half-finished requests. Interleave tests each patch in fresh forks, then forks the best attempt's machine and copies its conversation for another round.
 
-It started from one bug. Two buyers have both seen the last ticket, and both get sold it. What each buyer saw exists only in the shop process's memory, so a copy of the files cannot reproduce that moment. A Virtax point can, as often as you like.
+In the demo, two buyers have seen the last ticket. Both click buy and the shop sells it twice. What each buyer saw lives only in the shop process's memory. A Virtax point captures that moment so we can replay it in either purchase order.
+
+[Watch the demo (MP4, 2:38)](Interleave.mp4) · [Inspect the patches and scores](results/README.md) · [Run it](#run-it)
 
 ```mermaid
 flowchart LR
@@ -17,25 +19,25 @@ flowchart LR
 
 ## How it uses Virtax
 
-- **A point is the test fixture.** [`bake-shop.sh`](projects/bake-shop.sh) starts the shop, lets buyers A and B look at the last ticket, and captures the machine. Each fork wakes with process 1 already holding `seen = {A: 1, B: 1}`.
+- **A point is the test fixture.** [`bake-shop.sh`](projects/bake-shop.sh) starts the shop, lets buyers A and B look at the last ticket, and captures the machine. Each fork wakes with the shop process already holding `seen = {A: 1, B: 1}`.
 - **Fork per attempt, fork per verdict.** [`fork.sh`](server/fork.sh) copies the point's disk and starts a machine from its memory. Each patch gets two new judge forks, so A can book first in one and B in the other. Judge machines are removed afterwards.
-- **An attempt cannot leak into its verdict.** Only a git patch leaves the attempt's machine. An agent that repairs its own live database by hand still fails, because the judge's database never got that repair. This happened: see [results](results/README.md).
+- **Judges receive only the patch.** One agent repaired its own live database by hand. Its patch [failed in a fresh fork](results/README.md#what-failed-and-why) because the judge's database never got that repair.
 - **A conversation forks with its machine.** The second round captures the best attempt's machine, forks it three times, and gives each child a copy of the parent's chat. Children continue with full history and do not affect each other or the parent.
 - **Machines have no network or credentials.** The agents and their logins stay on your computer. Commands and file edits go in through `vx machine exec`.
 
 ## What happened
 
-| Round | Passed | Attempts took | Judging took |
+| Round | Passed | Attempt time | Judging time |
 | --- | --- | --- | --- |
-| Shop, round 1: four new attempts | 4 of 4, best 6/7 checks | 30s | 18s |
-| Shop, round 2: three children of the best | 3 of 3, all 7/7 | 75s | 17s |
-| nanoharness bug: four new attempts | 3 of 4, all three 7/7 | 3m 9s | 72s |
+| [Shop, round 1](results/d5.json) | 4 of 4, best 6/7 checks | 30.4s | 17.8s |
+| [Shop, round 2](results/d7.json), children of the best | 3 of 3, all 7/7 | 74.7s | 17.4s |
+| [nanoharness](results/d4.json) | 3 of 4, all three 7/7 | 188.7s initial + 153.6s resumed | 104.9s after resuming |
 
-The fourth nanoharness agent first stopped to ask a question. It finished later, so its time is not in that row.
+The [shop judge](round/shop.py) requires five checks to pass. Two more checks score whether the database itself rejects negative stock in a new shop and in the running one. The [first winner](results/d5-constraint.patch) protected only new databases. The [second winner](results/d7-small.patch) protected both.
 
-In every round an unpatched control is judged beside the attempts and has to fail.
+One nanoharness agent paused to ask a question. After it resumed, we judged all four patches again. The table shows that final judging pass. In each recorded round the unpatched control failed as expected.
 
-The nanoharness rounds use a real bug from [another project](https://github.com/justrach/nanoharness), taken from just before its fix: one slow client froze every other client. In two rounds, one of the four agents wrote a patch that passed its own new tests and the project's full `rpc` suite while the freeze was still there. The hidden checks caught both.
+The [nanoharness](https://github.com/justrach/nanoharness) demo starts just before the project fixed a bug where one slow client froze every other client. In two separate rounds, an agent wrote a patch that passed its own new tests and the project's full `rpc` suite while the freeze was still there. The hidden checks caught both.
 
 | nanoharness, on the same server | Median | Runs |
 | --- | --- | --- |
@@ -68,13 +70,35 @@ It learned to open the right file before editing, which nobody told it to do. It
 
 ## Run it
 
-You need:
+### Check the winning shop patch locally
+
+With Git and Python 3, run this from the repository root. It tests a temporary copy of the shop. Expect four failures before the fix and all 18 SQLite cases to pass afterwards. Replaying the live buyers from memory takes the full Virtax setup below.
+
+```bash
+python3 - <<'PY'
+import pathlib, shutil, subprocess, sys, tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    shop = shutil.copytree("shop", pathlib.Path(tmp) / "shop")
+    test = [sys.executable, "test_booking.py"]
+    print("Before the patch", flush=True)
+    subprocess.run(test, cwd=shop)
+    patch = pathlib.Path("results/d7-small.patch").resolve()
+    subprocess.run(["git", "apply", str(patch)], cwd=shop, check=True)
+    print("After the patch", flush=True)
+    subprocess.run(test, cwd=shop, check=True)
+PY
+```
+
+### Run the agents on Virtax
+
+You need the following for the full demo.
 
 - a Linux server with KVM and kernel 6.17 or newer
-- a Mac with the CodeGraff app, `graff` logged in, `vx`, `jq`, Python 3 with `websockets`, `pkg-config` and Z3
+- a Mac with Git, the [CodeGraff](https://github.com/justrach/codegraff) app, `graff` logged in, `vx`, `jq`, Python 3.9+ with `websockets` (including `websockets.sync.client`), `pkg-config` and Z3
 
 1. **Install Virtax.** Copy `server/cluster.example.toml` to `server/cluster.toml`, set the address and network interface, and run [`virtax-install`](https://docs.virtax.dev/setup/install/one-server) from `server/`. Block port 7400 from the internet: it has no TLS by default, and these scripts reach it through SSH.
-2. **Configure and build.**
+2. **Configure and build.** Set `SERVER` and `ROUND_MODEL` in `config`. Check the paths to the Virtax key file and the CodeGraff binaries.
 
    ```bash
    cp config.example config   # then fill it in
@@ -87,39 +111,49 @@ You need:
    round/engine.sh
    ```
 
-4. **In another terminal, build the shop and run two rounds.**
+4. **In another terminal, build the shop and run the first round.** Start in the repository root.
 
    ```bash
    . server/connect.sh
    POINT=$(projects/bake-shop.sh)
-   python3 round/round.py $POINT first
-   python3 round/round2.py $POINT first second
+   python3 round/round.py "$POINT" first
+   ```
+
+5. **Check the control and fork the winner.** Continue only if `first-control` failed and `best` names a passing attempt. Otherwise inspect `attempts/first.json`.
+
+   ```bash
+   python3 round/round2.py "$POINT" first second
    ```
 
    Patches and results go to `attempts/`. Use a new round name each time.
 
-For the nanoharness bug, run `projects/bake-nanoharness.sh` for the point, then put `ROUND_PROJECT=nanoharness` in front of `round.py`.
+To try the nanoharness bug in the same terminal, capture a separate point.
+
+```bash
+NANO_POINT=$(projects/bake-nanoharness.sh)
+ROUND_PROJECT=nanoharness python3 round/round.py "$NANO_POINT" nano1
+```
 
 | Also useful | Does |
 | --- | --- |
-| `round/peek.py ROUND` | Shows what each agent is doing |
-| `round/resume.py POINT ROUND ATTEMPT...` | Lets failed or unfinished attempts carry on in the same chat and machine |
-| `round/rejudge.py POINT ROUND` | Judges saved patches again without running agents |
-| `projects/measure.py POINT` | Repeats the timings above |
+| `python3 round/peek.py ROUND` | Shows what each agent is doing |
+| `python3 round/resume.py POINT ROUND ATTEMPT...` | Lets failed or unfinished attempts carry on in the same chat and machine |
+| `python3 round/rejudge.py POINT ROUND` | Judges saved patches again without running agents |
+| `python3 projects/measure.py "$NANO_POINT"` | Repeats the nanoharness build, fork and test timings |
 
-To try your own project, add one Python file to `round/` with the task, the prompt variations and a `check` function. [`shop.py`](round/shop.py) is 40 lines.
+For a different project, prepare its repository and Virtax point, then use [`shop.py`](round/shop.py) as a template for the task, prompt variations and checks. For [standalone RL training](rl/README.md#training-it), run `mkdir -p .nano attempts` first if you skipped the shop demo.
 
 ## What is new
 
-Made during the hackathon:
+We built these pieces during the hackathon.
 
-- [`bridge/`](bridge/README.md), about 550 lines of Fire: an MCP server and `graff` wrapper that tie one chat to one Virtax machine and remove its access to the host
-- [`bridge/fire-proc.patch`](bridge/fire-proc.patch): checked process support for the Fire language, which the bridge needed. Not yet part of Fire
-- `round/`: running attempts in parallel, judging, ranking, forking a chat with its machine, resuming
-- `rl/`: the RL environment, capturing agents step by step, restarting them from any step, 58 bugs with hidden cases, and the training loop
-- `projects/`, `shop/` and `server/`: both demo projects, their hidden checks and the setup scripts
+- The [bridge](bridge/README.md) pairs one chat with one Virtax machine. Its MCP server and `graff` wrapper route the agent's file edits and commands to that machine.
+- [`bridge/fire-proc.patch`](bridge/fire-proc.patch) adds the checked process support the bridge needs to the pinned Fire compiler.
+- `round/` runs attempts in parallel, judges and ranks patches, and resumes chats with their forked machines.
+- `rl/` provides the training loop, 58 bugs with hidden cases, and an environment that can capture and restart agents at individual steps.
+- `projects/`, `shop/` and `server/` contain the ticket shop and setup scripts. The nanoharness demo uses an existing bug with [checks adapted from the project's tests](round/nanoharness_hidden.rs).
 
-Made earlier by the same author and used here: [Fire](https://github.com/justrach/firelang), [CodeGraff](https://github.com/justrach/codegraff) and [nanoharness](https://github.com/justrach/nanoharness), which opens and tracks the chats. Virtax is by [boxd](https://github.com/boxd-sh/virtax).
+Interleave builds on [Fire](https://github.com/justrach/firelang), [CodeGraff](https://github.com/justrach/codegraff), [nanoharness](https://github.com/justrach/nanoharness) and [Virtax by boxd](https://github.com/boxd-sh/virtax). The upstream sources used in the patches and checks carry the [Fire MIT license](https://github.com/justrach/firelang/blob/48b8861f8678e4a83241073a393de05491983d67/LICENSE) and the [modified Harness AGPLv3 license](https://github.com/justrach/nanoharness/blob/e97359b5bcbf172b8f0666a01222a2a924689304/LICENSE).
 
 ## Limits
 
