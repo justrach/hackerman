@@ -49,8 +49,9 @@ def child(nano, seed, src, name, extra):
     start, tree, m = time.time(), OUT / name, fork(seed, name)
     bind(tree, m)
     cid, session, had = branch_chat(nano, src, tree, name)
+    copied = (nano.call('get_chat', chat=cid).get('lastMessage') or {}).get('createdAt')  # importing stamps the parent's messages with the current time, so wait for a reply after them
     nano.call('send_message', chat=cid, text=NEXT + extra, mode='run')
-    info, patch = finish(nano, cid, tree, name, start)
+    info, patch = finish(nano, cid, tree, name, start, copied)
     a = json.loads((src / f'.graff/sessions/{session_of(src)}.session.json').read_text())['messages']
     kids = tree / '.graff/sessions'
     b = json.loads((kids / f'{session}.session.json').read_text())['messages']
