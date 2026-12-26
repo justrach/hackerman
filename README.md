@@ -4,7 +4,7 @@ Several coding agents tackle the same bug at once. Each one works in its own Vir
 
 In the demo, two buyers have seen the last ticket. Both click buy and the shop sells it twice. What each buyer saw lives only in the shop process's memory. A Virtax point captures that moment so we can replay it in either purchase order.
 
-[Watch the demo (MP4, 2:38)](Interleave.mp4) · [Inspect the patches and scores](results/README.md) · [Run it](#run-it)
+[Watch the demo (MP4, 2:38)](https://raw.githubusercontent.com/justrach/hackerman/main/Interleave.mp4) · [Inspect the patches and scores](results/README.md) · [Run it](#run-it)
 
 ```mermaid
 flowchart LR
@@ -153,7 +153,7 @@ We built these pieces during the hackathon.
 - `rl/` provides the training loop, 58 bugs with hidden cases, and an environment that can capture and restart agents at individual steps.
 - `projects/`, `shop/` and `server/` contain the ticket shop and setup scripts. The nanoharness demo uses an existing bug with [checks adapted from the project's tests](round/nanoharness_hidden.rs).
 
-Interleave builds on [Fire](https://github.com/justrach/firelang), [CodeGraff](https://github.com/justrach/codegraff), [nanoharness](https://github.com/justrach/nanoharness) and [Virtax by boxd](https://github.com/boxd-sh/virtax). The [third-party notices](THIRD_PARTY_NOTICES.md) identify the upstream material in the patches and checks and include the [Fire MIT license](licenses/Fire-MIT.txt) and the [modified Harness AGPLv3 license](licenses/nanoharness-LICENSE.txt).
+Interleave builds on [Fire](https://github.com/justrach/firelang), [CodeGraff](https://github.com/justrach/codegraff), [nanoharness](https://github.com/justrach/nanoharness) and [Virtax by boxd](https://github.com/boxd-sh/virtax).
 
 ## Limits
 
@@ -162,3 +162,9 @@ Interleave builds on [Fire](https://github.com/justrach/firelang), [CodeGraff](h
 - The shop reloads only `booking.py`, so changes to its other files are tested in new databases, not in the running one.
 - Attempt machines are kept so a later round can fork them. Remove them yourself with `vx machine remove --disks all`.
 - Tried on one server, from one Mac. The bridge builds only on macOS and Linux.
+
+## License
+
+Interleave's original source code is licensed under the [Apache License, Version 2.0](LICENSE).
+
+CodeGraff and nanoharness retain their own licenses. The [third-party notices](THIRD_PARTY_NOTICES.md) identify the Fire and nanoharness material in the patches and adapted tests. That material remains under the [Fire MIT license](licenses/Fire-MIT.txt) and the [modified Harness AGPLv3 license](licenses/nanoharness-LICENSE.txt), respectively.
