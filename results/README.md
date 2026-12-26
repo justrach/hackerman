@@ -34,4 +34,4 @@ The main README shows d5, d7 and d4. These are a few attempts on one or two bugs
 - **Questions nobody answered.** Two agents stopped to ask whether to edit the machine's copy or the local one. The runner now answers that question, and the prompt says it up front. Both agents finished once answered; their times start from the answer.
 - **A race in the second round.** The runner could message a copied chat before nanoharness had registered it. It now waits.
 
-The nanoharness patches here contain parts of [nanoharness](https://github.com/justrach/nanoharness) and keep its license, as do the hidden checks adapted from its tests.
+The nanoharness patches and adapted tests carry the [modified Harness AGPLv3 license](../licenses/nanoharness-LICENSE.txt). The [third-party notices](../THIRD_PARTY_NOTICES.md#nanoharness) identify the affected files and upstream revisions.

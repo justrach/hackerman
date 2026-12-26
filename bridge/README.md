@@ -2,7 +2,7 @@
 
 Runs a CodeGraff chat against one machine instead of this computer. Written in [Fire](bridge.fire).
 
-`build.sh` downloads Fire, adds process support from `fire-proc.patch`, and compiles the bridge.
+`build.sh` downloads Fire, adds process support from [`fire-proc.patch`](fire-proc.patch), and compiles the bridge. The patch includes [Fire source excerpts](../THIRD_PARTY_NOTICES.md#fire) under the [MIT license](../licenses/Fire-MIT.txt).
 
 | Command | Does |
 | --- | --- |

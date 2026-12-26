@@ -153,7 +153,7 @@ We built these pieces during the hackathon.
 - `rl/` provides the training loop, 58 bugs with hidden cases, and an environment that can capture and restart agents at individual steps.
 - `projects/`, `shop/` and `server/` contain the ticket shop and setup scripts. The nanoharness demo uses an existing bug with [checks adapted from the project's tests](round/nanoharness_hidden.rs).
 
-Interleave builds on [Fire](https://github.com/justrach/firelang), [CodeGraff](https://github.com/justrach/codegraff), [nanoharness](https://github.com/justrach/nanoharness) and [Virtax by boxd](https://github.com/boxd-sh/virtax). The upstream sources used in the patches and checks carry the [Fire MIT license](https://github.com/justrach/firelang/blob/48b8861f8678e4a83241073a393de05491983d67/LICENSE) and the [modified Harness AGPLv3 license](https://github.com/justrach/nanoharness/blob/e97359b5bcbf172b8f0666a01222a2a924689304/LICENSE).
+Interleave builds on [Fire](https://github.com/justrach/firelang), [CodeGraff](https://github.com/justrach/codegraff), [nanoharness](https://github.com/justrach/nanoharness) and [Virtax by boxd](https://github.com/boxd-sh/virtax). The [third-party notices](THIRD_PARTY_NOTICES.md) identify the upstream material in the patches and checks and include the [Fire MIT license](licenses/Fire-MIT.txt) and the [modified Harness AGPLv3 license](licenses/nanoharness-LICENSE.txt).
 
 ## Limits
 
